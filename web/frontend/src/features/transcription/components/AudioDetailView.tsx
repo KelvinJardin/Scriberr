@@ -44,7 +44,13 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     const [newTitle, setNewTitle] = useState("");
 
     // Lifted Transcript State
-    const [transcriptMode, setTranscriptMode] = useState<"compact" | "expanded">("compact");
+    // ponytail: persisted per-machine so the view choice sticks across all audio files
+    const [transcriptMode, setTranscriptMode] = useState<"compact" | "expanded">(
+        () => (localStorage.getItem("transcriptMode") === "expanded" ? "expanded" : "compact")
+    );
+    useEffect(() => {
+        localStorage.setItem("transcriptMode", transcriptMode);
+    }, [transcriptMode]);
     const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
     const [notesOpen, setNotesOpen] = useState(false);
     const [speakerRenameOpen, setSpeakerRenameOpen] = useState(false);
