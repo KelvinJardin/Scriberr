@@ -316,6 +316,7 @@ type SummaryRepository interface {
 	SaveSettings(ctx context.Context, settings *models.SummarySetting) error
 	SaveSummary(ctx context.Context, summary *models.Summary) error
 	GetLatestSummary(ctx context.Context, transcriptionID string) (*models.Summary, error)
+	ListSummaries(ctx context.Context, transcriptionID string) ([]models.Summary, error)
 	DeleteByTranscriptionID(ctx context.Context, transcriptionID string) error
 }
 
@@ -350,11 +351,17 @@ func (r *summaryRepository) SaveSummary(ctx context.Context, summary *models.Sum
 
 func (r *summaryRepository) GetLatestSummary(ctx context.Context, transcriptionID string) (*models.Summary, error) {
 	var summary models.Summary
-	err := r.db.WithContext(ctx).Where("transcription_id = ?", transcriptionID).Order("created_at DESC").First(&summary).Error
+	err := r.db.WithContext(ctx).Preload("Template").Where("transcription_id = ?", transcriptionID).Order("created_at DESC").First(&summary).Error
 	if err != nil {
 		return nil, err
 	}
 	return &summary, nil
+}
+
+func (r *summaryRepository) ListSummaries(ctx context.Context, transcriptionID string) ([]models.Summary, error) {
+	var summaries []models.Summary
+	err := r.db.WithContext(ctx).Preload("Template").Where("transcription_id = ?", transcriptionID).Order("created_at DESC").Find(&summaries).Error
+	return summaries, err
 }
 
 func (r *summaryRepository) DeleteByTranscriptionID(ctx context.Context, transcriptionID string) error {

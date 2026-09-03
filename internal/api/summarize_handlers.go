@@ -235,3 +235,27 @@ func (h *Handler) GetSummaryForTranscription(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, s)
 }
+
+// ListSummariesForTranscription returns all saved summaries for a transcription, newest first.
+// @Summary List summary history for transcription
+// @Description Get every saved summary for the given transcription, including which template (profile) produced it
+// @Tags summarize
+// @Produce json
+// @Param id path string true "Transcription ID"
+// @Success 200 {array} models.Summary
+// @Security ApiKeyAuth
+// @Security BearerAuth
+// @Router /api/v1/transcription/{id}/summaries [get]
+func (h *Handler) ListSummariesForTranscription(c *gin.Context) {
+	tid := c.Param("id")
+	if tid == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Transcription ID required"})
+		return
+	}
+	list, err := h.summaryRepo.ListSummaries(c.Request.Context(), tid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch summaries"})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}

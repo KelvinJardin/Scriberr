@@ -27,7 +27,7 @@ import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import { useSummaryTemplates, useSummarizer, useExistingSummary } from "@/features/transcription/hooks/useTranscriptionSummary";
+import { useSummaryTemplates, useSummarizer, useExistingSummary, useSummaryHistory, type SummaryRecord } from "@/features/transcription/hooks/useTranscriptionSummary";
 
 import { useTranscript, useAudioDetail, type Transcript } from "@/features/transcription/hooks/useAudioDetail";
 import { useSpeakerMappings } from "@/features/transcription/hooks/useTranscriptionSpeakers";
@@ -62,6 +62,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
     const { toast } = useToast();
     const { data: templates = [], isLoading: templatesLoading } = useSummaryTemplates();
     const { data: existingSummary, isLoading: summaryLoading } = useExistingSummary(audioId);
+    const { data: summaryHistory = [] } = useSummaryHistory(audioId, isOpen);
     const { data: transcript } = useTranscript(audioId, true);
     const { data: audioFile } = useAudioDetail(audioId);
     const { data: speakerMappings = {} } = useSpeakerMappings(audioId, true);
@@ -73,8 +74,25 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
     const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
     const [tplPopoverOpen, setTplPopoverOpen] = useState(false);
     const [showOutput, setShowOutput] = useState(false);
+    const [viewedRecord, setViewedRecord] = useState<SummaryRecord | null>(null);
 
     const selectedTemplate = templates.find(t => t.id === selectedTemplateId);
+    const templateHistory = selectedTemplateId
+        ? summaryHistory.filter(s => s.template_id === selectedTemplateId)
+        : [];
+
+    const fmtDate = (iso: string) => {
+        const d = new Date(iso);
+        return isNaN(d.getTime()) ? iso : d.toLocaleString();
+    };
+
+    const outputContent = streamContent || viewedRecord?.content || existingSummary?.content || "";
+    const outputProfile = streamContent
+        ? selectedTemplate?.name
+        : (viewedRecord?.template?.name ?? existingSummary?.template?.name);
+    const outputModel = streamContent
+        ? selectedTemplate?.model
+        : (viewedRecord?.model ?? existingSummary?.model);
 
     // Auto-show existing summary if available and not streaming
     // Wait for loading to complete to prevent blank display
@@ -89,12 +107,14 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
         if (!isOpen) {
             setShowOutput(false);
             setSelectedTemplateId("");
+            setViewedRecord(null);
         }
     }, [isOpen]);
 
     const handleStartSummary = () => {
         if (!selectedTemplate || !transcript) return;
 
+        setViewedRecord(null);
         setShowOutput(true);
         // Use formatted transcript with speaker info if template has it enabled
         const includeSpeakers = selectedTemplate.include_speaker_info ?? false;
@@ -105,7 +125,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
     };
 
     const handleCopy = async () => {
-        const content = streamContent || existingSummary?.content || "";
+        const content = outputContent;
         if (content) {
             await navigator.clipboard.writeText(content);
             toast({ title: 'Copied to clipboard' });
@@ -113,7 +133,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
     };
 
     const handleDownload = () => {
-        const content = streamContent || existingSummary?.content || "";
+        const content = outputContent;
         if (!content) return;
 
         const title = audioFile?.title || "summary";
@@ -162,7 +182,13 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                                     </span>
                                 </>
                             ) : (
-                                <span>{error ? 'Generation failed' : 'Summary ready'}</span>
+                                <span>
+                                    {error ? 'Generation failed' : 'Summary ready'}
+                                    {!error && outputProfile && (
+                                        <> · profile <span className="font-medium text-[var(--text-primary)]">{outputProfile}</span></>
+                                    )}
+                                    {!error && outputModel && <> · {outputModel}</>}
+                                </span>
                             )}
                         </DialogDescription>
                     </DialogHeader>
@@ -176,6 +202,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                                 onClick={() => {
                                     setShowOutput(false);
                                     setSelectedTemplateId('');
+                                    setViewedRecord(null);
                                 }}
                                 disabled={isStreaming}
                                 className="h-9 rounded-full border-[rgba(0,0,0,0.06)] dark:border-[rgba(255,255,255,0.08)] hover:bg-[var(--bg-main)] transition-all"
@@ -187,7 +214,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                                 variant="outline"
                                 size="sm"
                                 onClick={handleCopy}
-                                disabled={!streamContent && !existingSummary?.content}
+                                disabled={!outputContent}
                                 className="h-9 rounded-full border-[rgba(0,0,0,0.06)] dark:border-[rgba(255,255,255,0.08)] hover:bg-[var(--bg-main)] transition-all"
                             >
                                 <Copy className="h-3.5 w-3.5" />
@@ -197,7 +224,7 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                                 variant="outline"
                                 size="sm"
                                 onClick={handleDownload}
-                                disabled={!streamContent && !existingSummary?.content}
+                                disabled={!outputContent}
                                 className="h-9 rounded-full border-[rgba(0,0,0,0.06)] dark:border-[rgba(255,255,255,0.08)] hover:bg-[var(--bg-main)] transition-all"
                             >
                                 <Download className="h-3.5 w-3.5" />
@@ -236,14 +263,14 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                                             ol: ({ ...props }) => <ol className="list-decimal pl-5 mb-4" {...props} />,
                                         }}
                                     >
-                                        {streamContent || existingSummary?.content || ""}
+                                        {outputContent}
                                     </ReactMarkdown>
                                     {isStreaming && (
                                         <span className="inline-block w-2 h-5 bg-[var(--brand-solid)] ml-0.5 animate-pulse align-middle" />
                                     )}
                                 </div>
                             )}
-                            {!error && !streamContent && !existingSummary?.content && !isStreaming && (
+                            {!error && !outputContent && !isStreaming && (
                                 <p className="text-sm text-[var(--text-tertiary)] italic text-center py-8">No content to display.</p>
                             )}
                         </div>
@@ -337,6 +364,27 @@ export function SummaryDialog({ audioId, isOpen, onClose, llmReady }: SummaryDia
                             <p className="text-xs text-[var(--error)] pl-1">Selected template has no model configured.</p>
                         )}
                     </div>
+
+                    {selectedTemplate && templateHistory.length > 0 && (
+                        <div className="space-y-2">
+                            <Label className="text-sm font-medium text-[var(--text-secondary)]">
+                                Previous summaries with this profile
+                            </Label>
+                            <div className="rounded-xl border border-[rgba(0,0,0,0.06)] dark:border-[rgba(255,255,255,0.08)] divide-y divide-[rgba(0,0,0,0.06)] dark:divide-[rgba(255,255,255,0.08)] overflow-hidden">
+                                {templateHistory.map(rec => (
+                                    <button
+                                        key={rec.id}
+                                        type="button"
+                                        onClick={() => { setViewedRecord(rec); setShowOutput(true); }}
+                                        className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-main)] transition-colors"
+                                    >
+                                        <span className="text-sm text-[var(--text-primary)] truncate">{fmtDate(rec.created_at)}</span>
+                                        <span className="text-xs text-[var(--text-tertiary)] shrink-0">{rec.model || '—'}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                 </div>
 
                 <div className="p-5 pt-0 flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">

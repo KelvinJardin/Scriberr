@@ -45,6 +45,8 @@ type Summary struct {
 
 	// Relationships
 	Transcription TranscriptionJob `json:"transcription,omitempty" gorm:"foreignKey:TranscriptionID;constraint:OnDelete:CASCADE"`
+	// Template is the summarization profile used; nil if it was deleted since.
+	Template *SummaryTemplate `json:"template,omitempty" gorm:"foreignKey:TemplateID;references:ID"`
 }
 
 // BeforeCreate ensures Summary has a UUID primary key

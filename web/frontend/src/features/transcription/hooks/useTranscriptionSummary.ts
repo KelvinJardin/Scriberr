@@ -25,6 +25,16 @@ export function useSummaryTemplates() {
     });
 }
 
+export interface SummaryRecord {
+    id: string;
+    transcription_id: string;
+    template_id?: string | null;
+    model: string;
+    content: string;
+    created_at: string;
+    template?: { id: string; name: string } | null;
+}
+
 export function useExistingSummary(audioId: string) {
     const { getAuthHeaders } = useAuth();
     return useQuery({
@@ -34,9 +44,24 @@ export function useExistingSummary(audioId: string) {
                 headers: getAuthHeaders(),
             });
             if (!response.ok) return null; // No summary exists
-            return response.json() as Promise<{ content: string }>;
+            return response.json() as Promise<Partial<SummaryRecord> & { content: string }>;
         },
         retry: false,
+    });
+}
+
+export function useSummaryHistory(audioId: string, enabled = true) {
+    const { getAuthHeaders } = useAuth();
+    return useQuery({
+        queryKey: ["summaryHistory", audioId],
+        queryFn: async () => {
+            const response = await fetch(`/api/v1/transcription/${audioId}/summaries`, {
+                headers: getAuthHeaders(),
+            });
+            if (!response.ok) throw new Error("Failed to load summary history");
+            return response.json() as Promise<SummaryRecord[]>;
+        },
+        enabled: enabled && !!audioId,
     });
 }
 
@@ -89,6 +114,7 @@ export function useSummarizer(audioId: string) {
 
             // Invalidate summary query after successful generation
             queryClient.invalidateQueries({ queryKey: ["summary", audioId] });
+            queryClient.invalidateQueries({ queryKey: ["summaryHistory", audioId] });
 
         } catch (e) {
             setError(e instanceof Error ? e.message : "Summary generation failed");
