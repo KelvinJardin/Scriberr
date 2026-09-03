@@ -368,6 +368,7 @@ type ChatRepository interface {
 	GetSessionWithTranscription(ctx context.Context, id string) (*models.ChatSession, error)
 	AddMessage(ctx context.Context, message *models.ChatMessage) error
 	ListByJob(ctx context.Context, jobID string) ([]models.ChatSession, error)
+	ListGlobal(ctx context.Context) ([]models.ChatSession, error)
 	DeleteSession(ctx context.Context, id string) error
 	GetMessages(ctx context.Context, sessionID string, limit int) ([]models.ChatMessage, error)
 	DeleteByJobID(ctx context.Context, jobID string) error
@@ -410,6 +411,18 @@ func (r *chatRepository) AddMessage(ctx context.Context, message *models.ChatMes
 func (r *chatRepository) ListByJob(ctx context.Context, jobID string) ([]models.ChatSession, error) {
 	var sessions []models.ChatSession
 	err := r.db.WithContext(ctx).Where("transcription_id = ?", jobID).Order("created_at DESC").Find(&sessions).Error
+	if err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
+func (r *chatRepository) ListGlobal(ctx context.Context) ([]models.ChatSession, error) {
+	var sessions []models.ChatSession
+	err := r.db.WithContext(ctx).
+		Where("scope = ?", models.ChatScopeGlobal).
+		Order("last_activity_at DESC, created_at DESC").
+		Find(&sessions).Error
 	if err != nil {
 		return nil, err
 	}

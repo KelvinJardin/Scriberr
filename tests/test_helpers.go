@@ -227,8 +227,8 @@ func (h *TestHelper) CreateTestSummaryTemplate(t *testing.T, name string) *model
 func (h *TestHelper) CreateTestChatSession(t *testing.T, transcriptionID string) *models.ChatSession {
 	session := &models.ChatSession{
 		ID:              "test-chat-session-" + strings.ReplaceAll(t.Name(), "/", "_"),
-		JobID:           transcriptionID,
-		TranscriptionID: transcriptionID,
+		JobID:           &transcriptionID,
+		TranscriptionID: &transcriptionID,
 		Title:           "Test Chat Session",
 		Model:           "gpt-4",
 		Provider:        "openai",

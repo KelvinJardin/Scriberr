@@ -108,14 +108,19 @@ interface ChatMessage {
 }
 
 interface ChatInterfaceProps {
-  transcriptionId: string;
+  transcriptionId?: string;
+  mode?: 'transcription' | 'global';
   activeSessionId?: string;
   onSessionChange?: (sessionId: string | null) => void;
   onClose?: () => void;
   hideSidebar?: boolean;
 }
 
-export const ChatInterface = memo(function ChatInterface({ transcriptionId, activeSessionId, onSessionChange }: ChatInterfaceProps) {
+export const ChatInterface = memo(function ChatInterface({ transcriptionId, mode = 'transcription', activeSessionId, onSessionChange }: ChatInterfaceProps) {
+  const isGlobal = mode === 'global';
+  const sessionsListUrl = isGlobal
+    ? '/api/v1/chat/global/sessions'
+    : `/api/v1/chat/transcriptions/${transcriptionId}/sessions`;
   const { getAuthHeaders } = useAuth();
   const { emitSessionTitleUpdated, emitTitleGenerating } = useChatEvents();
   const { toast } = useToast();
@@ -154,11 +159,11 @@ export const ChatInterface = memo(function ChatInterface({ transcriptionId, acti
   }, [messages, streamingMessage, scrollToBottom])
 
   useEffect(() => {
-    if (transcriptionId) {
+    if (isGlobal || transcriptionId) {
       loadChatModels();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transcriptionId]); // loadChatModels ref loop avoidance
+  }, [transcriptionId, isGlobal]); // loadChatModels ref loop avoidance
 
   // Memoize load functions to prevent recreating on every render
   const loadChatSession = useCallback(async (sessionId: string) => {
@@ -184,7 +189,7 @@ export const ChatInterface = memo(function ChatInterface({ transcriptionId, acti
 
   const loadChatSessions = useCallback(async () => {
     try {
-      const response = await fetch(`/api/v1/chat/transcriptions/${transcriptionId}/sessions`, {
+      const response = await fetch(sessionsListUrl, {
         headers: getAuthHeaders(),
       });
 
@@ -219,7 +224,7 @@ export const ChatInterface = memo(function ChatInterface({ transcriptionId, acti
       }
       setSessions([]);
     }
-  }, [transcriptionId, getAuthHeaders, activeSessionId, activeSession, onSessionChange, loadChatSession]);
+  }, [sessionsListUrl, getAuthHeaders, activeSessionId, activeSession, onSessionChange, loadChatSession]);
 
   // Respond to external sessionId changes (via router) - optimize to avoid unnecessary re-runs
   useEffect(() => {
@@ -719,7 +724,9 @@ export const ChatInterface = memo(function ChatInterface({ transcriptionId, acti
             </div>
             <h3 className="text-lg font-bold text-foreground mb-2">How can I help you today?</h3>
             <p className="text-sm text-muted-foreground max-w-sm">
-              Start a conversation about this transcript or ask any questions you have.
+              {isGlobal
+                ? 'Ask questions across all your recent recordings.'
+                : 'Start a conversation about this transcript or ask any questions you have.'}
             </p>
           </div>
         </div>

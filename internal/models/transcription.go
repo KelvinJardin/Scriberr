@@ -227,11 +227,22 @@ func (lc *LLMConfig) BeforeSave(tx *gorm.DB) error {
 	return nil
 }
 
-// ChatSession represents a chat session with a transcript
+// ChatSession scope values
+const (
+	ChatScopeTranscription = "transcription"
+	ChatScopeGlobal        = "global"
+)
+
+// ChatSession represents a chat session with a transcript.
+// For scope=="global" sessions, TranscriptionID/JobID are nil and the chat
+// draws context from all recent recordings (see TimeRangeHours / UseSummary).
 type ChatSession struct {
 	ID              string     `json:"id" gorm:"primaryKey;type:varchar(36)"`
-	JobID           string     `json:"job_id" gorm:"type:varchar(36);not null"`
-	TranscriptionID string     `json:"transcription_id" gorm:"type:varchar(36);not null;index"`
+	JobID           *string    `json:"job_id" gorm:"type:varchar(36);index"`
+	TranscriptionID *string    `json:"transcription_id" gorm:"type:varchar(36);index"`
+	Scope           string     `json:"scope" gorm:"type:varchar(20);not null;default:'transcription'"`
+	TimeRangeHours  *int       `json:"time_range_hours,omitempty" gorm:"type:integer"` // nil = all time (global only)
+	UseSummary      bool       `json:"use_summary" gorm:"type:boolean;not null;default:false"`
 	Title           string     `json:"title" gorm:"type:varchar(255);not null"`
 	Model           string     `json:"model" gorm:"type:varchar(100);not null"`
 	Provider        string     `json:"provider" gorm:"type:varchar(50);not null;default:'openai'"`
@@ -243,9 +254,17 @@ type ChatSession struct {
 	UpdatedAt       time.Time  `json:"updated_at" gorm:"autoUpdateTime"`
 
 	// Relationships
-	Transcription TranscriptionJob `json:"transcription,omitempty" gorm:"foreignKey:TranscriptionID;constraint:OnDelete:CASCADE"`
-	Job           TranscriptionJob `json:"job,omitempty" gorm:"foreignKey:JobID;constraint:OnDelete:CASCADE"`
-	Messages      []ChatMessage    `json:"messages,omitempty" gorm:"foreignKey:ChatSessionID;constraint:OnDelete:CASCADE"`
+	Transcription *TranscriptionJob `json:"transcription,omitempty" gorm:"foreignKey:TranscriptionID;constraint:OnDelete:CASCADE"`
+	Job           *TranscriptionJob `json:"job,omitempty" gorm:"foreignKey:JobID;constraint:OnDelete:CASCADE"`
+	Messages      []ChatMessage     `json:"messages,omitempty" gorm:"foreignKey:ChatSessionID;constraint:OnDelete:CASCADE"`
+}
+
+// TranscriptionIDValue returns the transcription id or "" when unset.
+func (cs *ChatSession) TranscriptionIDValue() string {
+	if cs.TranscriptionID == nil {
+		return ""
+	}
+	return *cs.TranscriptionID
 }
 
 // BeforeCreate sets the ID if not already set
@@ -255,6 +274,9 @@ func (cs *ChatSession) BeforeCreate(tx *gorm.DB) error {
 	}
 	if cs.Title == "" {
 		cs.Title = "New Chat Session"
+	}
+	if cs.Scope == "" {
+		cs.Scope = ChatScopeTranscription
 	}
 	return nil
 }

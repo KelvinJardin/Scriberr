@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -37,6 +36,9 @@ type ChatMessageRequest struct {
 type ChatSessionResponse struct {
 	ID              string               `json:"id"`
 	TranscriptionID string               `json:"transcription_id"`
+	Scope           string               `json:"scope"`
+	TimeRangeHours  *int                 `json:"time_range_hours,omitempty"`
+	UseSummary      bool                 `json:"use_summary"`
 	Title           string               `json:"title"`
 	Model           string               `json:"model"`
 	Provider        string               `json:"provider"`
@@ -46,6 +48,25 @@ type ChatSessionResponse struct {
 	MessageCount    int                  `json:"message_count"`
 	LastActivityAt  *time.Time           `json:"last_activity_at,omitempty"`
 	LastMessage     *ChatMessageResponse `json:"last_message,omitempty"`
+}
+
+// newChatSessionResponse builds the wire response from a session model.
+func newChatSessionResponse(s *models.ChatSession) ChatSessionResponse {
+	return ChatSessionResponse{
+		ID:              s.ID,
+		TranscriptionID: s.TranscriptionIDValue(),
+		Scope:           s.Scope,
+		TimeRangeHours:  s.TimeRangeHours,
+		UseSummary:      s.UseSummary,
+		Title:           s.Title,
+		Model:           s.Model,
+		Provider:        s.Provider,
+		IsActive:        s.IsActive,
+		CreatedAt:       s.CreatedAt,
+		UpdatedAt:       s.UpdatedAt,
+		MessageCount:    s.MessageCount,
+		LastActivityAt:  s.LastActivityAt,
+	}
 }
 
 // ChatMessageResponse represents a chat message response
@@ -178,9 +199,11 @@ func (h *Handler) CreateChatSession(c *gin.Context) {
 	}
 
 	now := time.Now()
+	tid := req.TranscriptionID
 	chatSession := &models.ChatSession{
-		JobID:           req.TranscriptionID, // Use same ID for JobID as TranscriptionID
-		TranscriptionID: req.TranscriptionID,
+		JobID:           &tid, // Use same ID for JobID as TranscriptionID
+		TranscriptionID: &tid,
+		Scope:           models.ChatScopeTranscription,
 		Title:           title,
 		Model:           req.Model,
 		Provider:        "openai",
@@ -194,20 +217,7 @@ func (h *Handler) CreateChatSession(c *gin.Context) {
 		return
 	}
 
-	response := ChatSessionResponse{
-		ID:              chatSession.ID,
-		TranscriptionID: chatSession.TranscriptionID,
-		Title:           chatSession.Title,
-		Model:           chatSession.Model,
-		Provider:        chatSession.Provider,
-		IsActive:        chatSession.IsActive,
-		CreatedAt:       chatSession.CreatedAt,
-		UpdatedAt:       chatSession.UpdatedAt,
-		MessageCount:    chatSession.MessageCount,
-		LastActivityAt:  chatSession.LastActivityAt,
-	}
-
-	c.JSON(http.StatusCreated, response)
+	c.JSON(http.StatusCreated, newChatSessionResponse(chatSession))
 }
 
 // @Summary Get chat sessions for a transcription
@@ -257,24 +267,20 @@ func (h *Handler) GetChatSessions(c *gin.Context) {
 		}
 	}
 
-	var responses []ChatSessionResponse
-	for _, session := range sessions {
-		responses = append(responses, ChatSessionResponse{
-			ID:              session.ID,
-			TranscriptionID: session.TranscriptionID,
-			Title:           session.Title,
-			Model:           session.Model,
-			Provider:        session.Provider,
-			IsActive:        session.IsActive,
-			CreatedAt:       session.CreatedAt,
-			UpdatedAt:       session.UpdatedAt,
-			MessageCount:    int(messageCountMap[session.ID]), // Use batch-loaded count
-			LastActivityAt:  session.LastActivityAt,
-			LastMessage:     lastMessageMap[session.ID], // Use batch-loaded last message
-		})
-	}
-
+	responses := buildSessionListResponses(sessions, messageCountMap, lastMessageMap)
 	c.JSON(http.StatusOK, responses)
+}
+
+// buildSessionListResponses assembles list responses with batch-loaded counts/last messages.
+func buildSessionListResponses(sessions []models.ChatSession, messageCountMap map[string]int64, lastMessageMap map[string]*ChatMessageResponse) []ChatSessionResponse {
+	responses := make([]ChatSessionResponse, 0, len(sessions))
+	for i := range sessions {
+		r := newChatSessionResponse(&sessions[i])
+		r.MessageCount = int(messageCountMap[sessions[i].ID])
+		r.LastMessage = lastMessageMap[sessions[i].ID]
+		responses = append(responses, r)
+	}
+	return responses
 }
 
 // @Summary Get a chat session with messages
@@ -315,19 +321,10 @@ func (h *Handler) GetChatSession(c *gin.Context) {
 		})
 	}
 
+	base := newChatSessionResponse(session)
+	base.MessageCount = len(messageResponses)
 	response := ChatSessionWithMessages{
-		ChatSessionResponse: ChatSessionResponse{
-			ID:              session.ID,
-			TranscriptionID: session.TranscriptionID,
-			Title:           session.Title,
-			Model:           session.Model,
-			Provider:        session.Provider,
-			IsActive:        session.IsActive,
-			CreatedAt:       session.CreatedAt,
-			UpdatedAt:       session.UpdatedAt,
-			MessageCount:    len(messageResponses),
-			LastActivityAt:  session.LastActivityAt,
-		},
+		ChatSessionResponse: base,
 		Messages: messageResponses,
 	}
 
@@ -432,86 +429,14 @@ func (h *Handler) SendChatMessage(c *gin.Context) {
 	// Build OpenAI messages including transcript context
 	var openaiMessages []llm.ChatMessage
 	var currentTokenCount int
-	var transcriptContext string
 
-	// Fallback: If transcript wasn't loaded via Preload, fetch it directly from the job repository
-	if session.Transcription.Transcript == nil || *session.Transcription.Transcript == "" {
-		fmt.Printf("Debug: Transcript not loaded via Preload for session %s (TranscriptionID: %s), fetching directly...\n", sessionID, session.TranscriptionID)
-		job, jobErr := h.jobRepo.FindByID(c.Request.Context(), session.TranscriptionID)
-		if jobErr == nil && job != nil && job.Transcript != nil && *job.Transcript != "" {
-			session.Transcription.Transcript = job.Transcript
-			fmt.Printf("Debug: Direct fetch succeeded, transcript length: %d\n", len(*job.Transcript))
-		} else {
-			fmt.Printf("Debug: Direct fetch failed or transcript empty. Error: %v\n", jobErr)
-		}
+	transcriptContext, ctxErr := h.buildChatContext(c.Request.Context(), session, contextWindow)
+	if ctxErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": ctxErr.Error()})
+		return
 	}
-
-	// Add system message with transcript context
-	if session.Transcription.Transcript != nil && *session.Transcription.Transcript != "" {
-		transcript := *session.Transcription.Transcript
-		fmt.Printf("Debug: Transcript found for session %s. Length: %d\n", sessionID, len(transcript))
-
-		// Parse transcript json segments and build string with format: [SPEAKER_01] [00:00:17 - 00:00:19] Nej, det var tråkigt att höra.
-		var t Transcript
-		if err := json.Unmarshal([]byte(transcript), &t); err != nil {
-			fmt.Printf("Error parsing transcript JSON for session %s: %v\n", sessionID, err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse transcript data"})
-			return
-		}
-
-		fmt.Printf("Debug: Parsed %d segments from transcript\n", len(t.Segments))
-
-		var sb strings.Builder
-
-		// Get speaker mappings
-		mappings, err := h.speakerMappingRepo.ListByJob(c.Request.Context(), session.TranscriptionID)
-		speakerMap := make(map[string]string)
-		if err == nil {
-			for _, m := range mappings {
-				speakerMap[m.OriginalSpeaker] = m.CustomName
-			}
-		} else {
-			fmt.Printf("Failed to get speaker mappings for job %s: %v\n", session.TranscriptionID, err)
-		}
-
-		for _, seg := range t.Segments {
-			start := formatTime(seg.Start)
-			end := formatTime(seg.End)
-
-			speakerName := seg.Speaker
-			if customName, ok := speakerMap[speakerName]; ok {
-				speakerName = customName
-			}
-
-			fmt.Fprintf(&sb, "[%s] [%s - %s] %s\n",
-				speakerName,
-				start,
-				end,
-				strings.TrimSpace(seg.Text),
-			)
-		}
-
-		cleanTranscript := sb.String()
-		fmt.Printf("Debug: Clean transcript length: %d\n", len(cleanTranscript))
-
-		// Build transcript context - will be prepended to first user message for better model compatibility
-		transcriptContext = fmt.Sprintf("You are analyzing the following transcript. Use this transcript to answer questions:\n\n---TRANSCRIPT START---\n%s\n---TRANSCRIPT END---\n\n", cleanTranscript)
-
-		fmt.Printf("Injecting transcript of length %d into chat context for session %s\n", len(transcriptContext), sessionID)
-
-		// Check if transcript itself exceeds context (leaving some room for response)
-		// Estimate 1 token ~= 4 chars
-		transcriptTokens := len(transcriptContext) / 4
-		if transcriptTokens > contextWindow-500 { // Leave 500 tokens for response/history
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Transcript is too long for this model's context window (estimated %d tokens, limit %d). Please use a model with a larger context window.", transcriptTokens, contextWindow)})
-			return
-		}
-		currentTokenCount += transcriptTokens
-	} else {
-		fmt.Printf("Warning: Transcript is nil or empty for chat session %s. Transcription ID: %s\n", sessionID, session.TranscriptionID)
-		if session.Transcription.ID == "" {
-			fmt.Println("Warning: Session Transcription relation seems missing or empty")
-		}
+	if transcriptContext != "" {
+		currentTokenCount += len(transcriptContext) / 4
 	}
 
 	// Add conversation history with transcript context prepended to first user message
@@ -723,20 +648,7 @@ func (h *Handler) UpdateChatSessionTitle(c *gin.Context) {
 		return
 	}
 
-	response := ChatSessionResponse{
-		ID:              session.ID,
-		TranscriptionID: session.TranscriptionID,
-		Title:           session.Title,
-		Model:           session.Model,
-		Provider:        session.Provider,
-		IsActive:        session.IsActive,
-		CreatedAt:       session.CreatedAt,
-		UpdatedAt:       session.UpdatedAt,
-		MessageCount:    session.MessageCount,
-		LastActivityAt:  session.LastActivityAt,
-	}
-
-	c.JSON(http.StatusOK, response)
+	c.JSON(http.StatusOK, newChatSessionResponse(session))
 }
 
 // @Summary Delete a chat session
@@ -951,16 +863,5 @@ Return only the title, nothing else.`
 }
 
 func (h *Handler) respondWithSession(c *gin.Context, session *models.ChatSession) {
-	c.JSON(http.StatusOK, ChatSessionResponse{
-		ID:              session.ID,
-		TranscriptionID: session.TranscriptionID,
-		Title:           session.Title,
-		Model:           session.Model,
-		Provider:        session.Provider,
-		IsActive:        session.IsActive,
-		CreatedAt:       session.CreatedAt,
-		UpdatedAt:       session.UpdatedAt,
-		MessageCount:    session.MessageCount,
-		LastActivityAt:  session.LastActivityAt,
-	})
+	c.JSON(http.StatusOK, newChatSessionResponse(session))
 }

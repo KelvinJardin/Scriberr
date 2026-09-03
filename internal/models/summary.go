@@ -30,7 +30,11 @@ func (st *SummaryTemplate) BeforeCreate(tx *gorm.DB) error {
 type SummarySetting struct {
 	ID           uint      `json:"id" gorm:"primaryKey"`
 	DefaultModel string    `json:"default_model" gorm:"type:varchar(255);not null;default:''"`
-	UpdatedAt    time.Time `json:"updated_at" gorm:"autoUpdateTime"`
+	// AutoSummarize, when true, generates a summary automatically once a
+	// transcription completes, using DefaultTemplateID (or a built-in prompt).
+	AutoSummarize     bool      `json:"auto_summarize" gorm:"type:boolean;not null;default:false"`
+	DefaultTemplateID *string   `json:"default_template_id,omitempty" gorm:"type:varchar(36)"`
+	UpdatedAt         time.Time `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 // Summary stores a generated summary linked to a transcription

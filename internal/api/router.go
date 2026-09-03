@@ -217,6 +217,9 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 		{
 			chat.GET("/models", handler.GetChatModels)
 			chat.POST("/sessions", handler.CreateChatSession)
+			chat.POST("/global/sessions", handler.CreateGlobalChatSession)
+			chat.GET("/global/sessions", handler.GetGlobalChatSessions)
+			chat.PATCH("/global/sessions/:session_id", handler.UpdateGlobalChatSession)
 			chat.GET("/transcriptions/:transcription_id/sessions", handler.GetChatSessions)
 			chat.GET("/sessions/:session_id", handler.GetChatSession)
 			chat.POST("/sessions/:session_id/messages", handler.SendChatMessage)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,11 +20,26 @@ type SummaryTemplateRequest struct {
 }
 
 type SummarySettingsRequest struct {
-	DefaultModel string `json:"default_model" binding:"required,min=1"`
+	DefaultModel      string  `json:"default_model" binding:"required,min=1"`
+	AutoSummarize     *bool   `json:"auto_summarize,omitempty"`
+	DefaultTemplateID *string `json:"default_template_id,omitempty"`
 }
 
 type SummarySettingsResponse struct {
-	DefaultModel string `json:"default_model"`
+	DefaultModel      string  `json:"default_model"`
+	AutoSummarize     bool    `json:"auto_summarize"`
+	DefaultTemplateID *string `json:"default_template_id,omitempty"`
+}
+
+func summarySettingsResponse(s *models.SummarySetting) SummarySettingsResponse {
+	if s == nil {
+		return SummarySettingsResponse{}
+	}
+	return SummarySettingsResponse{
+		DefaultModel:      s.DefaultModel,
+		AutoSummarize:     s.AutoSummarize,
+		DefaultTemplateID: s.DefaultTemplateID,
+	}
 }
 
 // ListSummaryTemplates returns all templates
@@ -182,13 +198,13 @@ func (h *Handler) GetSummarySettings(c *gin.Context) {
 	s, err := h.summaryRepo.GetSettings(c.Request.Context())
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			c.JSON(http.StatusOK, SummarySettingsResponse{DefaultModel: ""})
+			c.JSON(http.StatusOK, SummarySettingsResponse{})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch settings"})
 		return
 	}
-	c.JSON(http.StatusOK, SummarySettingsResponse{DefaultModel: s.DefaultModel})
+	c.JSON(http.StatusOK, summarySettingsResponse(s))
 }
 
 // SaveSummarySettings updates default model (creates row if absent)
@@ -212,34 +228,29 @@ func (h *Handler) SaveSummarySettings(c *gin.Context) {
 	s, err := h.summaryRepo.GetSettings(c.Request.Context())
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			s = &models.SummarySetting{
-				DefaultModel: req.DefaultModel,
-				UpdatedAt:    time.Now(),
-			}
-			// We can't use Create from BaseRepository because it expects *T, but GetSettings returns *T.
-			// BaseRepository.Create expects *T.
-			// Actually BaseRepository[T] Create takes *T.
-			// But here T is models.SummaryTemplate, NOT models.SummarySetting.
-			// SummaryRepository handles SummaryTemplate.
-			// But GetSettings returns SummarySetting.
-			// So I can't use h.summaryRepo.Create(s) because s is SummarySetting, not SummaryTemplate.
-			// I need to add SaveSettings to SummaryRepository which handles creation too.
-			// I added SaveSettings(ctx, settings).
-			if err := h.summaryRepo.SaveSettings(c.Request.Context(), s); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save settings"})
-				return
-			}
-			c.JSON(http.StatusOK, SummarySettingsResponse{DefaultModel: s.DefaultModel})
+			s = &models.SummarySetting{}
+		} else {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save settings"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save settings"})
-		return
 	}
+
 	s.DefaultModel = req.DefaultModel
+	if req.AutoSummarize != nil {
+		s.AutoSummarize = *req.AutoSummarize
+	}
+	if req.DefaultTemplateID != nil {
+		if strings.TrimSpace(*req.DefaultTemplateID) == "" {
+			s.DefaultTemplateID = nil
+		} else {
+			s.DefaultTemplateID = req.DefaultTemplateID
+		}
+	}
 	s.UpdatedAt = time.Now()
+
 	if err := h.summaryRepo.SaveSettings(c.Request.Context(), s); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save settings"})
 		return
 	}
-	c.JSON(http.StatusOK, SummarySettingsResponse{DefaultModel: s.DefaultModel})
+	c.JSON(http.StatusOK, summarySettingsResponse(s))
 }

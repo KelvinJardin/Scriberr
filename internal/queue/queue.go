@@ -38,6 +38,15 @@ type TaskQueue struct {
 	autoScale      bool
 	lastScaleTime  time.Time
 	jobRepo        repository.JobRepository
+
+	// onJobComplete, if set, is invoked (in a goroutine) after a job finishes
+	// successfully. Used e.g. for auto-summarization.
+	onJobComplete func(jobID string)
+}
+
+// SetOnJobComplete registers a callback fired after each successful job.
+func (tq *TaskQueue) SetOnJobComplete(fn func(jobID string)) {
+	tq.onJobComplete = fn
 }
 
 // JobProcessor defines the interface for processing jobs
@@ -244,6 +253,10 @@ func (tq *TaskQueue) worker(id int) {
 				logger.Debug("Job processed successfully", "worker_id", id, "job_id", jobID)
 				if err := tq.updateJobStatus(jobID, models.StatusCompleted); err != nil {
 					logger.Error("Failed to update job status", "job_id", jobID, "error", err)
+				}
+				if tq.onJobComplete != nil {
+					completedID := jobID
+					go tq.onJobComplete(completedID)
 				}
 			}
 

@@ -166,6 +166,9 @@ func main() {
 		broadcaster,
 	)
 
+	// Auto-summarize completed jobs when enabled in summary settings
+	taskQueue.SetOnJobComplete(handler.RunAutoSummary)
+
 	// Set up router
 	router := api.SetupRoutes(handler, authService)
 

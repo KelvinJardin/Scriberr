@@ -4,6 +4,7 @@ import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from './ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
+import { Checkbox } from './ui/checkbox'
 import { Label } from './ui/label'
 import {
   AlertDialog,
@@ -26,15 +27,27 @@ interface ChatSession {
   message_count: number
 }
 
+const TIME_RANGE_OPTIONS: { label: string; hours: number }[] = [
+  { label: 'Last 24 hours', hours: 24 },
+  { label: 'Last 7 days', hours: 24 * 7 },
+  { label: 'Last 30 days', hours: 24 * 30 },
+  { label: 'Last 90 days', hours: 24 * 90 },
+  { label: 'All time', hours: 0 },
+]
+
 export function ChatSessionsSidebar({
   transcriptionId,
+  mode = 'transcription',
   activeSessionId,
   onSessionChange,
 }: {
-  transcriptionId: string
+  transcriptionId?: string
+  mode?: 'transcription' | 'global'
   activeSessionId?: string
   onSessionChange: (id: string | null) => void
 }) {
+  const isGlobal = mode === 'global'
+  const listUrl = isGlobal ? '/api/v1/chat/global/sessions' : `/api/v1/chat/transcriptions/${transcriptionId}/sessions`
   const { getAuthHeaders } = useAuth()
   const { subscribeSessionTitleUpdated, subscribeTitleGenerating } = useChatEvents()
   const [sessions, setSessions] = useState<ChatSession[]>([])
@@ -42,6 +55,8 @@ export function ChatSessionsSidebar({
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [showNewSessionDialog, setShowNewSessionDialog] = useState(false)
   const [newSessionTitle, setNewSessionTitle] = useState('')
+  const [newSessionHours, setNewSessionHours] = useState<number>(24)
+  const [newSessionUseSummary, setNewSessionUseSummary] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [generatingTitleIds, setGeneratingTitleIds] = useState<Set<string>>(new Set())
@@ -51,7 +66,7 @@ export function ChatSessionsSidebar({
     loadModels()
     loadSessions()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transcriptionId])
+  }, [transcriptionId, mode])
 
   // Reactively apply title updates emitted elsewhere
   useEffect(() => {
@@ -89,7 +104,7 @@ export function ChatSessionsSidebar({
 
   async function loadSessions() {
     try {
-      const res = await fetch(`/api/v1/chat/transcriptions/${transcriptionId}/sessions`, { headers: getAuthHeaders() })
+      const res = await fetch(listUrl, { headers: getAuthHeaders() })
       if (!res.ok) return
       const data = await res.json()
       setSessions(data || [])
@@ -99,10 +114,14 @@ export function ChatSessionsSidebar({
   async function createSession() {
     if (!selectedModel) return
     try {
-      const res = await fetch('/api/v1/chat/sessions', {
+      const url = isGlobal ? '/api/v1/chat/global/sessions' : '/api/v1/chat/sessions'
+      const body = isGlobal
+        ? { model: selectedModel, title: newSessionTitle || undefined, time_range_hours: newSessionHours, use_summary: newSessionUseSummary }
+        : { transcription_id: transcriptionId, model: selectedModel, title: newSessionTitle || undefined }
+      const res = await fetch(url, {
         method: 'POST',
         headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transcription_id: transcriptionId, model: selectedModel, title: newSessionTitle || undefined }),
+        body: JSON.stringify(body),
       })
       if (!res.ok) return
       const created = await res.json()
@@ -183,7 +202,7 @@ export function ChatSessionsSidebar({
                   New Chat Session
                 </DialogTitle>
                 <p className="text-sm text-[var(--text-tertiary)] mt-1">
-                  Start a conversation about this transcript
+                  {isGlobal ? 'Chat across all your recent recordings' : 'Start a conversation about this transcript'}
                 </p>
               </DialogHeader>
               <div className="p-5 space-y-5">
@@ -218,6 +237,36 @@ export function ChatSessionsSidebar({
                     className="h-11 bg-[var(--bg-main)] border-[var(--border-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--brand-solid)]/20 focus-visible:border-[var(--brand-solid)] transition-all rounded-xl"
                   />
                 </div>
+                {isGlobal && (
+                  <>
+                    <div className="space-y-2">
+                      <Label className="text-sm font-medium text-[var(--text-secondary)]">Include recordings from</Label>
+                      <Select value={String(newSessionHours)} onValueChange={v => setNewSessionHours(Number(v))}>
+                        <SelectTrigger className="w-full h-11 bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-primary)] rounded-xl">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-xl shadow-lg">
+                          {TIME_RANGE_OPTIONS.map(o => (
+                            <SelectItem key={o.hours} value={String(o.hours)} className="cursor-pointer py-2.5">{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <Checkbox
+                        checked={newSessionUseSummary}
+                        onCheckedChange={v => setNewSessionUseSummary(v === true)}
+                        className="mt-0.5"
+                      />
+                      <span className="text-sm text-[var(--text-secondary)]">
+                        Use AI summary
+                        <span className="block text-xs text-[var(--text-tertiary)]">
+                          Feed each recording's AI summary instead of its full transcript (falls back to the transcript when no summary exists). Fits many more recordings in context.
+                        </span>
+                      </span>
+                    </label>
+                  </>
+                )}
               </div>
               <div className="p-5 pt-0 flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">
                 <Button
