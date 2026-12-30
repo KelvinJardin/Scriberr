@@ -72,7 +72,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 # Install uv (fast Python package manager) directly to system PATH
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
+# Pinned: newer releases removed --native-tls, which the adapters pass to uv.
+RUN curl -LsSf https://astral.sh/uv/0.9.18/install.sh | sh \
   && cp /root/.local/bin/uv /usr/local/bin/uv \
   && chmod 755 /usr/local/bin/uv \
   && uv --version
