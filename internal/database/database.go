@@ -78,9 +78,19 @@ func Initialize(dbPath string) error {
 		&models.RefreshToken{},
 		&models.Person{},
 		&models.VoiceSample{},
+		&models.VoiceClip{},
 		&models.VoiceScan{},
 	); err != nil {
 		return fmt.Errorf("failed to auto migrate: %v", err)
+	}
+
+	// The first version of voice learning kept one clip in the voice itself.
+	for _, column := range []string{"clip_start", "clip_end", "quote"} {
+		if DB.Migrator().HasColumn("voice_samples", column) {
+			if err := DB.Exec("ALTER TABLE voice_samples DROP COLUMN " + column).Error; err != nil {
+				return fmt.Errorf("failed to remove old voice clips: %v", err)
+			}
+		}
 	}
 
 	// Cleanup duplicate speaker mappings before creating unique index (for backward compatibility)

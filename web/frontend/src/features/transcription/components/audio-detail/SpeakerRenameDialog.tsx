@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Loader2, Users, Save, X } from 'lucide-react';
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/hooks/useAuth";
-import { useVoices } from "@/features/transcription/hooks/useVoices";
+import { useVoices } from "@/features/voices/hooks/useVoices";
 // Note: Install framer-motion for enhanced animations
 // import { motion, AnimatePresence } from 'framer-motion';
 

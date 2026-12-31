@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from voice_embed import pick_chunks, pick_clip
+from voice_embed import pick_chunks
 
 
 def test_long_turns_are_split_and_short_ones_dropped():
@@ -18,6 +18,6 @@ def test_no_usable_speech():
     assert pick_chunks([(0, 0.4)]) == []
 
 
-def test_clip_is_the_start_of_the_longest_turn():
-    assert pick_clip([(0, 3), (10, 30)]) == (10, 18)
-    assert pick_clip([(0, 3)]) == (0, 3)
+def test_chunks_come_from_the_whole_recording():
+    chunks = pick_chunks([(0, 100), (500, 501), (900, 1000)], limit=4)
+    assert chunks == [(25, 30), (75, 80), (925, 930), (975, 980)]

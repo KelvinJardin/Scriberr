@@ -165,9 +165,11 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 			{
 				voices.GET("", handler.GetVoices)
 				voices.GET("/clip/:id", middleware.NoCompressionMiddleware(), handler.GetVoiceClip)
+				voices.PUT("/clip/:id", handler.MarkClip)
 				voices.POST("/name", handler.NameVoice)
 				voices.POST("/reject", handler.RejectVoice)
 				voices.POST("/ignore", handler.IgnoreVoice)
+				voices.GET("/people/:id", handler.GetPerson)
 				voices.PUT("/people/:id", handler.RenamePerson)
 				voices.DELETE("/people/:id", handler.ForgetPerson)
 			}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"scriberr/internal/models"
 	"scriberr/internal/voices"
 	"scriberr/pkg/logger"
 
@@ -35,6 +36,13 @@ type RejectVoiceRequest struct {
 // IgnoreVoiceRequest lists voices to stop asking about
 type IgnoreVoiceRequest struct {
 	IDs []uint `json:"ids" binding:"required"`
+}
+
+// MarkClipRequest says whether a clip is a person
+type MarkClipRequest struct {
+	Verdict  models.ClipVerdict `json:"verdict"`   // yes, no, or empty to take the answer back
+	PersonID uint               `json:"person_id"` // the person the answer is about
+	Name     string             `json:"name"`      // for yes: a name instead of person_id
 }
 
 // RenamePersonRequest holds the new name of a person
@@ -156,11 +164,57 @@ func (h *Handler) ForgetPerson(c *gin.Context) {
 	h.voiceResult(c, h.voices.ForgetPerson(c.Request.Context(), id))
 }
 
+// GetPerson lists all clips of a person
+// @Summary List the clips of a person
+// @Tags voices
+// @Produce json
+// @Param id path int true "Person ID"
+// @Success 200 {object} voices.PersonDetail
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/people/{id} [get]
+func (h *Handler) GetPerson(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	person, err := h.voices.Person(c.Request.Context(), id)
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, person)
+}
+
+// MarkClip says whether a clip is a person
+// @Summary Answer for one clip
+// @Description Confirms a clip, removes it from a person, or gives it to another person
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param id path int true "Clip ID"
+// @Param request body MarkClipRequest true "Answer"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/clip/{id} [put]
+func (h *Handler) MarkClip(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	var req MarkClipRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.MarkClip(c.Request.Context(), id, req.Verdict, req.PersonID, req.Name))
+}
+
 // GetVoiceClip plays a few seconds of a voice
 // @Summary Play a voice
 // @Tags voices
 // @Produce audio/mpeg
-// @Param id path int true "Voice ID"
+// @Param id path int true "Clip ID"
 // @Success 200 {file} binary
 // @Security BearerAuth
 // @Security ApiKeyAuth
@@ -179,7 +233,7 @@ func (h *Handler) GetVoiceClip(c *gin.Context) {
 		"-ss", fmt.Sprintf("%.2f", start), "-t", fmt.Sprintf("%.2f", end-start), "-i", path,
 		"-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-").Output()
 	if err != nil {
-		logger.Error("Failed to cut voice clip", "voice_id", id, "error", err)
+		logger.Error("Failed to cut voice clip", "clip_id", id, "error", err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "The audio of this recording cannot be played"})
 		return
 	}
@@ -212,7 +266,7 @@ func (h *Handler) voiceResult(c *gin.Context, err error) {
 		h.GetVoices(c)
 	case errors.Is(err, voices.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, voices.ErrBadName):
+	case errors.Is(err, voices.ErrBadName), errors.Is(err, voices.ErrBadAnswer):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	default:
 		logger.Error("Voice change failed", "error", err)

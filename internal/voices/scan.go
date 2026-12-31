@@ -20,6 +20,7 @@ const (
 	scanTimeout  = 30 * time.Minute
 	maxAttempts  = 6
 	maxQuote     = 160
+	scanVersion  = 2 // raise this to read the voices of every recording again
 )
 
 // Run reads the voices of every finished recording, old and new, until ctx ends.
@@ -66,10 +67,10 @@ func (s *Service) waiting(ctx context.Context) ([]scanJob, error) {
 		) latest
 		WHERE NOT EXISTS (
 			SELECT 1 FROM voice_scans v
-			WHERE v.transcription_job_id = latest.id AND v.execution_id = latest.execution_id
+			WHERE v.transcription_job_id = latest.id AND v.execution_id = latest.execution_id AND v.version = ?
 				AND (v.done OR v.attempts >= ?))
 		ORDER BY latest.created_at DESC`,
-		models.StatusCompleted, models.StatusCompleted, maxAttempts).Scan(&jobs).Error
+		models.StatusCompleted, models.StatusCompleted, scanVersion, maxAttempts).Scan(&jobs).Error
 	return jobs, err
 }
 
@@ -82,7 +83,7 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 
 	var batch []scanJob
 	var requests []adapters.VoiceRequest
-	quotes := map[string]map[string]string{}
+	said := map[string]*transcript{}
 	for _, job := range waiting {
 		if len(batch) == scanBatch {
 			break
@@ -91,7 +92,7 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 		if err := s.db.WithContext(ctx).Limit(1).Find(&scan, "transcription_job_id = ?", job.ID).Error; err != nil {
 			return false, err
 		}
-		if scan.ExecutionID == job.ExecutionID && scan.Attempts > 0 {
+		if scan.ExecutionID == job.ExecutionID && scan.Version == scanVersion && scan.Attempts > 0 {
 			job.Attempts = scan.Attempts
 			// Wait longer after each failure: 5 minutes, 20 minutes, 45 minutes...
 			if time.Since(scan.UpdatedAt) < time.Duration(job.Attempts*job.Attempts)*5*time.Minute {
@@ -105,10 +106,9 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 			}
 			return false, err
 		}
-		turns, said := speakerTurns(record.Transcript)
-		quotes[job.ID] = said
+		said[job.ID] = parseTranscript(record.Transcript)
 		batch = append(batch, job)
-		requests = append(requests, adapters.VoiceRequest{Audio: record.AudioPath, Speakers: turns})
+		requests = append(requests, adapters.VoiceRequest{Audio: record.AudioPath, Speakers: said[job.ID].turns()})
 	}
 	if len(batch) == 0 {
 		return false, nil
@@ -123,7 +123,8 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 		}
 		for _, job := range batch {
 			if saveErr := s.db.WithContext(ctx).Save(&models.VoiceScan{
-				TranscriptionJobID: job.ID, ExecutionID: job.ExecutionID, Attempts: job.Attempts + 1, Error: err.Error(),
+				TranscriptionJobID: job.ID, ExecutionID: job.ExecutionID, Version: scanVersion,
+				Attempts: job.Attempts + 1, Error: err.Error(),
 			}).Error; saveErr != nil {
 				return false, saveErr
 			}
@@ -131,7 +132,7 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	for i, job := range batch {
-		if err := s.saveScan(ctx, job, results[i], quotes[job.ID]); err != nil {
+		if err := s.saveScan(ctx, job, results[i], said[job.ID]); err != nil {
 			return true, err
 		}
 		logger.Info("Voices read", "job_id", job.ID, "voices", len(results[i].Speakers), "error", results[i].Error)
@@ -140,7 +141,7 @@ func (s *Service) ScanNext(ctx context.Context) (bool, error) {
 }
 
 // saveScan stores the voices of one recording and names the ones that are known.
-func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.VoiceResult, quotes map[string]string) error {
+func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.VoiceResult, said *transcript) error {
 	return s.change(ctx, func(tx *gorm.DB) error {
 		var exists int64
 		if err := tx.Model(&models.TranscriptionJob{}).Where("id = ?", job.ID).Count(&exists).Error; err != nil {
@@ -149,13 +150,13 @@ func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.Voi
 		if exists == 0 {
 			return nil // deleted while its voices were being read
 		}
-		var earlier int64
-		if err := tx.Model(&models.VoiceScan{}).
-			Where("transcription_job_id = ? AND execution_id <> ?", job.ID, job.ExecutionID).Count(&earlier).Error; err != nil {
+		var before models.VoiceScan
+		if err := tx.Limit(1).Find(&before, "transcription_job_id = ?", job.ID).Error; err != nil {
 			return err
 		}
 		if err := tx.Save(&models.VoiceScan{
-			TranscriptionJobID: job.ID, ExecutionID: job.ExecutionID, Done: true, Attempts: job.Attempts + 1, Error: result.Error,
+			TranscriptionJobID: job.ID, ExecutionID: job.ExecutionID, Version: scanVersion, Done: true,
+			Attempts: job.Attempts + 1, Error: result.Error,
 		}).Error; err != nil {
 			return err
 		}
@@ -167,7 +168,13 @@ func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.Voi
 		if err := tx.Where("transcription_job_id = ?", job.ID).Find(&old).Error; err != nil {
 			return err
 		}
-		if len(old) > 0 {
+		var answered []models.VoiceClip // what the user said about clips of this recording
+		if err := tx.Where("verdict <> '' AND sample_id IN (?)",
+			tx.Model(&models.VoiceSample{}).Select("id").Where("transcription_job_id = ?", job.ID)).Find(&answered).Error; err != nil {
+			return err
+		}
+		sameLabels := before.TranscriptionJobID != "" && before.ExecutionID == job.ExecutionID
+		if len(old) > 0 && !sameLabels {
 			// Transcribed again: the same labels can now mean other people. Drop the
 			// names that came with a voice and give them back by voice below.
 			for i := range old {
@@ -176,7 +183,7 @@ func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.Voi
 					return err
 				}
 			}
-			if err := tx.Where("transcription_job_id = ?", job.ID).Delete(&models.VoiceSample{}).Error; err != nil {
+			if err := deleteVoices(tx, "transcription_job_id = ?", job.ID); err != nil {
 				return err
 			}
 		}
@@ -189,24 +196,60 @@ func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.Voi
 			names[m.OriginalSpeaker] = m.CustomName
 		}
 
-		for label, print := range result.Speakers {
-			sample := models.VoiceSample{
-				TranscriptionJobID: job.ID, Speaker: label, Embedding: print.Embedding, Seconds: print.Seconds,
-				ClipStart: print.ClipStart, ClipEnd: print.ClipEnd, Quote: quotes[label], Status: models.VoicePending,
+		for label, prints := range result.Speakers {
+			if len(prints) == 0 {
+				continue
 			}
-			if match := sameVoice(old, print.Embedding); match != nil {
-				sample.Status, sample.NotPeople = match.Status, match.NotPeople
-				if match.PersonID != nil {
-					var person models.Person
-					if err := first(tx, &person, *match.PersonID); err != nil {
-						return err
+			clips := make([]models.VoiceClip, len(prints))
+			for i, p := range prints {
+				clips[i] = models.VoiceClip{Start: p.Start, End: p.End, Embedding: p.Embedding, Quote: said.quote(p.Start, p.End)}
+				for _, a := range answered {
+					if min(a.End, p.End)-max(a.Start, p.Start) >= (p.End-p.Start)/2 {
+						clips[i].Verdict, clips[i].PersonID = a.Verdict, a.PersonID
 					}
-					if err := assign(tx, &sample, &person, match.Status); err != nil {
-						return err
-					}
-					continue
 				}
-			} else if earlier == 0 && isRealName(names[label], label) {
+			}
+			sample := models.VoiceSample{TranscriptionJobID: job.ID, Speaker: label, Status: models.VoicePending}
+			sample.Embedding, sample.Seconds = voicePrint(clips)
+
+			var personID *uint
+			known := false
+			if sameLabels {
+				for i := range old {
+					if old[i].Speaker == label {
+						known = true
+						old[i].Embedding, old[i].Seconds = sample.Embedding, sample.Seconds
+						sample = old[i]
+						if err := tx.Where("sample_id = ?", sample.ID).Delete(&models.VoiceClip{}).Error; err != nil {
+							return err
+						}
+					}
+				}
+			} else if match := sameVoice(old, sample.Embedding); match != nil {
+				known = true
+				sample.Status, sample.NotPeople, sample.Settled = match.Status, match.NotPeople, match.Settled
+				personID = match.PersonID
+			}
+			if err := tx.Save(&sample).Error; err != nil {
+				return err
+			}
+			for i := range clips {
+				clips[i].SampleID = sample.ID
+			}
+			if err := tx.Create(&clips).Error; err != nil {
+				return err
+			}
+
+			switch {
+			case personID != nil:
+				var person models.Person
+				if err := first(tx, &person, *personID); err != nil {
+					return err
+				}
+				if err := assign(tx, &sample, &person, sample.Status); err != nil {
+					return err
+				}
+			case !known && before.TranscriptionJobID == "" && isRealName(names[label], label):
 				// The user named this speaker before voices were learned.
 				person, err := findOrCreatePerson(tx, names[label])
 				if err != nil {
@@ -215,10 +258,10 @@ func (s *Service) saveScan(ctx context.Context, job scanJob, result adapters.Voi
 				if err := assign(tx, &sample, person, models.VoiceConfirmed); err != nil {
 					return err
 				}
-				continue
-			}
-			if err := tx.Create(&sample).Error; err != nil {
-				return err
+			default:
+				if _, err := refresh(tx, &sample); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -237,37 +280,60 @@ func sameVoice(old []models.VoiceSample, embedding []float32) *models.VoiceSampl
 	return match
 }
 
-// speakerTurns returns when each speaker talks, and what they say in their longest turn.
-func speakerTurns(transcript *string) (turns map[string][][2]float64, quotes map[string]string) {
-	turns, quotes = map[string][][2]float64{}, map[string]string{}
-	if transcript == nil {
-		return turns, quotes
-	}
-	var parsed struct {
-		Segments []struct {
-			Start   float64 `json:"start"`
-			End     float64 `json:"end"`
-			Text    string  `json:"text"`
-			Speaker string  `json:"speaker"`
-		} `json:"segments"`
-	}
-	if err := json.Unmarshal([]byte(*transcript), &parsed); err != nil {
-		return turns, quotes
-	}
-	longest := map[string]float64{}
-	for _, seg := range parsed.Segments {
-		if seg.Speaker == "" || seg.End <= seg.Start {
-			continue
+type transcript struct {
+	Segments []struct {
+		Start   float64 `json:"start"`
+		End     float64 `json:"end"`
+		Text    string  `json:"text"`
+		Speaker string  `json:"speaker"`
+	} `json:"segments"`
+	Words []struct {
+		Start float64 `json:"start"`
+		End   float64 `json:"end"`
+		Word  string  `json:"word"`
+	} `json:"word_segments"`
+}
+
+func parseTranscript(text *string) *transcript {
+	t := &transcript{}
+	if text != nil {
+		if err := json.Unmarshal([]byte(*text), t); err != nil {
+			return &transcript{}
 		}
-		turns[seg.Speaker] = append(turns[seg.Speaker], [2]float64{seg.Start, seg.End})
-		if length := seg.End - seg.Start; length > longest[seg.Speaker] {
-			longest[seg.Speaker] = length
-			text := []rune(strings.TrimSpace(seg.Text))
-			if len(text) > maxQuote {
-				text = append(text[:maxQuote], '…')
+	}
+	return t
+}
+
+// turns returns when each speaker talks.
+func (t *transcript) turns() map[string][][2]float64 {
+	turns := map[string][][2]float64{}
+	for _, seg := range t.Segments {
+		if seg.Speaker != "" && seg.End > seg.Start {
+			turns[seg.Speaker] = append(turns[seg.Speaker], [2]float64{seg.Start, seg.End})
+		}
+	}
+	return turns
+}
+
+// quote returns what is said between two moments.
+func (t *transcript) quote(start, end float64) string {
+	inside := func(from, to float64) bool { return (from+to)/2 >= start && (from+to)/2 <= end }
+	var said []string
+	for _, w := range t.Words {
+		if inside(w.Start, w.End) {
+			said = append(said, w.Word)
+		}
+	}
+	if len(t.Words) == 0 { // no word times: use the whole sentences
+		for _, seg := range t.Segments {
+			if min(seg.End, end) > max(seg.Start, start) {
+				said = append(said, seg.Text)
 			}
-			quotes[seg.Speaker] = string(text)
 		}
 	}
-	return turns, quotes
+	text := []rune(strings.Join(strings.Fields(strings.Join(said, " ")), " "))
+	if len(text) > maxQuote {
+		text = append(text[:maxQuote], '…')
+	}
+	return string(text)
 }

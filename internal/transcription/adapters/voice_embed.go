@@ -9,24 +9,23 @@ import (
 	"path/filepath"
 )
 
-// VoiceRequest asks for a voiceprint of every speaker in one recording.
+// VoiceRequest asks for voiceprints of every speaker in one recording.
 type VoiceRequest struct {
 	Audio    string                  `json:"audio"`
 	Speakers map[string][][2]float64 `json:"speakers"` // label -> speaking turns in seconds
 }
 
-// VoicePrint describes how one speaker sounds.
-type VoicePrint struct {
+// ClipPrint is the voiceprint of a few seconds of speech.
+type ClipPrint struct {
+	Start     float64   `json:"start"`
+	End       float64   `json:"end"`
 	Embedding []float32 `json:"embedding"`
-	Seconds   float64   `json:"seconds"`
-	ClipStart float64   `json:"clip_start"`
-	ClipEnd   float64   `json:"clip_end"`
 }
 
 // VoiceResult holds the voiceprints of one recording.
 type VoiceResult struct {
-	Speakers map[string]VoicePrint `json:"speakers"`
-	Error    string                `json:"error"`
+	Speakers map[string][]ClipPrint `json:"speakers"`
+	Error    string                 `json:"error"`
 }
 
 // VoiceEmbedder makes voiceprints with the PyAnnote environment.

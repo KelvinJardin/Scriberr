@@ -6,6 +6,8 @@ const Dashboard = lazy(() => import("@/features/transcription/components/Dashboa
 const AudioDetailView = lazy(() => import("@/features/transcription/components/AudioDetailView").then(module => ({ default: module.AudioDetailView })));
 const Settings = lazy(() => import('@/features/settings/pages/SettingsPage').then(module => ({ default: module.Settings })))
 const CLISettings = lazy(() => import('@/features/settings/pages/CLISettingsPage').then(module => ({ default: module.CLISettings })))
+const VoicesPage = lazy(() => import('@/features/voices/pages/VoicesPage').then(module => ({ default: module.VoicesPage })))
+const PersonPage = lazy(() => import('@/features/voices/pages/PersonPage').then(module => ({ default: module.PersonPage })))
 const CLIAuthConfirmation = lazy(() => import('./features/auth/components/CLIAuthConfirmation').then(module => ({ default: module.CLIAuthConfirmation })))
 
 
@@ -23,6 +25,8 @@ function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/audio/:audioId" element={<AudioDetailView />} />
 
+        <Route path="/voices" element={<VoicesPage />} />
+        <Route path="/voices/:personId" element={<PersonPage />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/settings/cli" element={<CLISettings />} />
         <Route path="/auth/cli/authorize" element={<CLIAuthConfirmation />} />
