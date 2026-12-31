@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"scriberr/internal/models"
+	"scriberr/pkg/logger"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -132,10 +133,23 @@ func (h *Handler) UpdateSpeakerMappings(c *gin.Context) {
 		})
 	}
 
+	previous, err := h.speakerMappingRepo.ListByJob(c.Request.Context(), jobID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get speaker mappings"})
+		return
+	}
+
 	// Update mappings using repository
 	if err := h.speakerMappingRepo.UpdateMappings(c.Request.Context(), jobID, mappings); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update speaker mappings"})
 		return
+	}
+
+	// Names typed here also teach the voices. The names are saved already, so a failure is not fatal.
+	if h.voices != nil {
+		if err := h.voices.NamesEdited(c.Request.Context(), jobID, previous, mappings); err != nil {
+			logger.Error("Failed to learn voices from speaker names", "job_id", jobID, "error", err)
+		}
 	}
 
 	// Fetch updated mappings to return

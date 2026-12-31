@@ -1,0 +1,221 @@
+package api
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"strconv"
+	"time"
+
+	"scriberr/internal/voices"
+	"scriberr/pkg/logger"
+
+	"github.com/gin-gonic/gin"
+)
+
+// SetVoices turns voice learning on. Call it before SetupRoutes.
+func (h *Handler) SetVoices(v *voices.Service) {
+	h.voices = v
+}
+
+// NameVoiceRequest says who a voice is
+type NameVoiceRequest struct {
+	ID   uint   `json:"id" binding:"required"`
+	Name string `json:"name" binding:"required"`
+}
+
+// RejectVoiceRequest says that voices are not the suggested person
+type RejectVoiceRequest struct {
+	IDs      []uint `json:"ids" binding:"required"`
+	PersonID uint   `json:"person_id" binding:"required"`
+}
+
+// IgnoreVoiceRequest lists voices to stop asking about
+type IgnoreVoiceRequest struct {
+	IDs []uint `json:"ids" binding:"required"`
+}
+
+// RenamePersonRequest holds the new name of a person
+type RenamePersonRequest struct {
+	Name string `json:"name" binding:"required"`
+}
+
+// GetVoices lists the voices that need a name and the known people
+// @Summary List voices
+// @Description Lists voices that need a name, with a suggestion when one is likely, and the known people
+// @Tags voices
+// @Produce json
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices [get]
+func (h *Handler) GetVoices(c *gin.Context) {
+	overview, err := h.voices.Overview(c.Request.Context())
+	if err != nil {
+		logger.Error("Failed to list voices", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list voices"})
+		return
+	}
+	c.JSON(http.StatusOK, overview)
+}
+
+// NameVoice says who a voice is and trains that person
+// @Summary Name a voice
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param request body NameVoiceRequest true "Voice and name"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/name [post]
+func (h *Handler) NameVoice(c *gin.Context) {
+	var req NameVoiceRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.Name(c.Request.Context(), req.ID, req.Name))
+}
+
+// RejectVoice says that voices are not the suggested person
+// @Summary Reject a suggested person
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param request body RejectVoiceRequest true "Voices and person"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/reject [post]
+func (h *Handler) RejectVoice(c *gin.Context) {
+	var req RejectVoiceRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.Reject(c.Request.Context(), req.IDs, req.PersonID))
+}
+
+// IgnoreVoice stops asking about voices
+// @Summary Ignore voices
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param request body IgnoreVoiceRequest true "Voices"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/ignore [post]
+func (h *Handler) IgnoreVoice(c *gin.Context) {
+	var req IgnoreVoiceRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.Ignore(c.Request.Context(), req.IDs))
+}
+
+// RenamePerson renames a person in every recording
+// @Summary Rename a person
+// @Description Renames a person in every recording. The name of another person merges the two.
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param id path int true "Person ID"
+// @Param request body RenamePersonRequest true "New name"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/people/{id} [put]
+func (h *Handler) RenamePerson(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	var req RenamePersonRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.RenamePerson(c.Request.Context(), id, req.Name))
+}
+
+// ForgetPerson removes a person's voice; names in recordings stay
+// @Summary Forget a person's voice
+// @Tags voices
+// @Produce json
+// @Param id path int true "Person ID"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/people/{id} [delete]
+func (h *Handler) ForgetPerson(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	h.voiceResult(c, h.voices.ForgetPerson(c.Request.Context(), id))
+}
+
+// GetVoiceClip plays a few seconds of a voice
+// @Summary Play a voice
+// @Tags voices
+// @Produce audio/mpeg
+// @Param id path int true "Voice ID"
+// @Success 200 {file} binary
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/clip/{id} [get]
+func (h *Handler) GetVoiceClip(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	path, start, end, err := h.voices.Clip(c.Request.Context(), id)
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	clip, err := exec.CommandContext(c.Request.Context(), "ffmpeg", "-nostdin", "-v", "error",
+		"-ss", fmt.Sprintf("%.2f", start), "-t", fmt.Sprintf("%.2f", end-start), "-i", path,
+		"-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-").Output()
+	if err != nil {
+		logger.Error("Failed to cut voice clip", "voice_id", id, "error", err)
+		c.JSON(http.StatusNotFound, gin.H{"error": "The audio of this recording cannot be played"})
+		return
+	}
+	c.Header("Content-Type", "audio/mpeg")
+	c.Header("Cache-Control", "private, max-age=3600")
+	http.ServeContent(c.Writer, c.Request, "voice.mp3", time.Time{}, bytes.NewReader(clip))
+}
+
+func bindVoiceRequest(c *gin.Context, req any) bool {
+	if err := c.ShouldBindJSON(req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
+		return false
+	}
+	return true
+}
+
+func voiceParam(c *gin.Context) (uint, bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid ID"})
+		return 0, false
+	}
+	return uint(id), true
+}
+
+// voiceResult answers a change with the new state, because one name can settle many voices.
+func (h *Handler) voiceResult(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		h.GetVoices(c)
+	case errors.Is(err, voices.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, voices.ErrBadName):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	default:
+		logger.Error("Voice change failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save"})
+	}
+}

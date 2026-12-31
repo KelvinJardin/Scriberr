@@ -24,6 +24,7 @@ import (
 	"scriberr/internal/service"
 	"scriberr/internal/sse"
 	"scriberr/internal/transcription"
+	"scriberr/internal/voices"
 	"scriberr/pkg/logger"
 
 	"github.com/gin-gonic/gin"
@@ -52,6 +53,7 @@ type Handler struct {
 	quickTranscription  *transcription.QuickTranscriptionService
 	multiTrackProcessor *processing.MultiTrackProcessor
 	broadcaster         *sse.Broadcaster
+	voices              *voices.Service // nil when voice learning is off
 }
 
 // NewHandler creates a new handler
@@ -1302,6 +1304,13 @@ func (h *Handler) DeleteTranscriptionJob(c *gin.Context) {
 	// Delete Speaker Mappings
 	if err := h.speakerMappingRepo.DeleteByJobID(ctx, jobID); err != nil {
 		fmt.Printf("Failed to delete speaker mappings for job %s: %v\n", jobID, err)
+	}
+
+	// Delete the voices found in this recording
+	if h.voices != nil {
+		if err := h.voices.JobDeleted(ctx, jobID); err != nil {
+			fmt.Printf("Failed to delete voices for job %s: %v\n", jobID, err)
+		}
 	}
 
 	// Delete Job Executions

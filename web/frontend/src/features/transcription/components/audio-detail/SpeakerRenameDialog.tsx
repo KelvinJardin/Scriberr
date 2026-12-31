@@ -5,7 +5,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
 import { Loader2, Users, Save, X } from 'lucide-react';
+import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { useVoices } from "@/features/transcription/hooks/useVoices";
 // Note: Install framer-motion for enhanced animations
 // import { motion, AnimatePresence } from 'framer-motion';
 
@@ -31,6 +33,8 @@ const SpeakerRenameDialog: React.FC<SpeakerRenameDialogProps> = ({
   initialSpeakers = [],
 }) => {
   const { getAuthHeaders } = useAuth();
+  const queryClient = useQueryClient();
+  const { data: voices } = useVoices();
   const [speakerMappings, setSpeakerMappings] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -121,6 +125,7 @@ const SpeakerRenameDialog: React.FC<SpeakerRenameDialogProps> = ({
 
       const updatedMappings: SpeakerMapping[] = await response.json();
       onSpeakerMappingsUpdate(updatedMappings);
+      queryClient.invalidateQueries({ queryKey: ["voices"] }); // names teach voices
       onOpenChange(false);
     } catch (err) {
       console.error('Error saving speaker mappings:', err);
@@ -164,6 +169,9 @@ const SpeakerRenameDialog: React.FC<SpeakerRenameDialogProps> = ({
               </Card>
             ) : (
               <div className="space-y-3 max-h-60 overflow-y-auto">
+                <datalist id="known-people">
+                  {voices?.people.map((person) => <option key={person.id} value={person.name} />)}
+                </datalist>
                 {speakers.map((speaker) => (
                   <div
                     key={speaker}
@@ -174,6 +182,7 @@ const SpeakerRenameDialog: React.FC<SpeakerRenameDialogProps> = ({
                     </Label>
                     <Input
                       id={`speaker-${speaker}`}
+                      list="known-people"
                       value={speakerMappings[speaker] || ''}
                       onChange={(e) => handleSpeakerNameChange(speaker, e.target.value)}
                       placeholder={`Enter custom name for ${speaker}`}

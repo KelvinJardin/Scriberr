@@ -23,6 +23,7 @@ import (
 	"scriberr/internal/transcription"
 	"scriberr/internal/transcription/adapters"
 	"scriberr/internal/transcription/registry"
+	"scriberr/internal/voices"
 	"scriberr/pkg/logger"
 )
 
@@ -165,6 +166,17 @@ func main() {
 		multiTrackProcessor,
 		broadcaster,
 	)
+
+	// Learn voices in the background. The speaker model needs a HuggingFace token.
+	if os.Getenv("HF_TOKEN") != "" {
+		voiceService := voices.NewService(database.DB, adapters.NewVoiceEmbedder(filepath.Join(cfg.WhisperXEnv, "pyannote")))
+		handler.SetVoices(voiceService)
+		voiceCtx, stopVoices := context.WithCancel(context.Background())
+		defer stopVoices()
+		go voiceService.Run(voiceCtx)
+	} else {
+		logger.Info("Voice learning is off: HF_TOKEN is not set")
+	}
 
 	// Set up router
 	router := api.SetupRoutes(handler, authService)

@@ -158,6 +158,21 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 			transcription.GET("/quick/:id", handler.GetQuickTranscriptionStatus)
 		}
 
+		// Voices of people (require authentication)
+		if handler.voices != nil {
+			voices := v1.Group("/voices")
+			voices.Use(middleware.AuthMiddleware(authService))
+			{
+				voices.GET("", handler.GetVoices)
+				voices.GET("/clip/:id", middleware.NoCompressionMiddleware(), handler.GetVoiceClip)
+				voices.POST("/name", handler.NameVoice)
+				voices.POST("/reject", handler.RejectVoice)
+				voices.POST("/ignore", handler.IgnoreVoice)
+				voices.PUT("/people/:id", handler.RenamePerson)
+				voices.DELETE("/people/:id", handler.ForgetPerson)
+			}
+		}
+
 		// Profile routes (require authentication)
 		profiles := v1.Group("/profiles")
 		profiles.Use(middleware.AuthMiddleware(authService))

@@ -6,13 +6,14 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Upload, Mic, Settings, LogOut, Home, Plus, Grip, Zap, Youtube, Video, Users, MonitorSpeaker } from "lucide-react";
+import { Upload, Mic, Settings, LogOut, Home, Plus, Grip, Zap, Youtube, Video, Users, MonitorSpeaker, AudioLines } from "lucide-react";
 import { ScriberrLogo } from "./ScriberrLogo";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { AudioRecorder } from "./AudioRecorder";
 import { SystemAudioRecorder } from "./SystemAudioRecorder";
 import { QuickTranscriptionDialog } from "@/features/transcription/components/QuickTranscriptionDialog";
 import { YouTubeDownloadDialog } from "@/features/transcription/components/YouTubeDownloadDialog";
+import { VoicesDialog } from "@/features/transcription/components/VoicesDialog";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import { isVideoFile, isAudioFile } from "../utils/fileProcessor";
@@ -38,6 +39,7 @@ export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: 
 	const [isSystemRecorderOpen, setIsSystemRecorderOpen] = useState(false);
 	const [isQuickTranscriptionOpen, setIsQuickTranscriptionOpen] = useState(false);
 	const [isYouTubeDialogOpen, setIsYouTubeDialogOpen] = useState(false);
+	const [isVoicesOpen, setIsVoicesOpen] = useState(false);
 
 	// Use global upload context as fallback when props are not provided
 	const globalUpload = useGlobalUpload();
@@ -277,6 +279,10 @@ export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: 
 								<Home className="h-4 w-4 mr-2" />
 								Home
 							</DropdownMenuItem>
+							<DropdownMenuItem onClick={() => setIsVoicesOpen(true)} className="cursor-pointer rounded-[var(--radius-btn)] focus:bg-[var(--secondary)] py-2.5">
+								<AudioLines className="h-4 w-4 mr-2" />
+								Voices
+							</DropdownMenuItem>
 							<DropdownMenuItem onClick={handleSettingsClick} className="cursor-pointer rounded-[var(--radius-btn)] focus:bg-[var(--secondary)] py-2.5">
 								<Settings className="h-4 w-4 mr-2" />
 								Settings
@@ -332,6 +338,8 @@ export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: 
 				isOpen={isQuickTranscriptionOpen}
 				onClose={() => setIsQuickTranscriptionOpen(false)}
 			/>
+
+			<VoicesDialog open={isVoicesOpen} onOpenChange={setIsVoicesOpen} />
 
 			{/* YouTube Download Dialog */}
 			<YouTubeDownloadDialog
