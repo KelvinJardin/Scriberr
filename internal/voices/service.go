@@ -4,6 +4,7 @@ package voices
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -36,12 +37,13 @@ type Embedder interface {
 type Service struct {
 	db       *gorm.DB
 	embedder Embedder
-	mu       sync.Mutex // one change at a time: every change can rename other voices
+	mu       sync.Mutex           // one change at a time: every change can rename other voices
+	undo     map[uint]voiceBefore // by voice: how it was before the last answer; guarded by mu
 }
 
 // NewService creates a voice service.
 func NewService(db *gorm.DB, embedder Embedder) *Service {
-	return &Service{db: db, embedder: embedder}
+	return &Service{db: db, embedder: embedder, undo: map[uint]voiceBefore{}}
 }
 
 // Suggestion is a person a voice could belong to.
@@ -161,6 +163,10 @@ func (s *Service) Overview(ctx context.Context) (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.overview(ctx, st)
+}
+
+func (s *Service) overview(ctx context.Context, st *state) (*Overview, error) {
 	overview := &Overview{Unnamed: []UnnamedVoice{}, Doubts: []Doubt{}, People: []KnownPerson{}}
 	recordings, confirmed, toCheck := map[uint]map[string]bool{}, map[uint]int{}, map[uint]int{}
 	isIn := func(person uint, job string) {
@@ -266,6 +272,8 @@ type PersonClip struct {
 	Verdict    models.ClipVerdict `json:"verdict"`
 	Check      bool               `json:"check"`       // may be someone else
 	SoundsLike string             `json:"sounds_like"` // who else, if known
+	FoundIn    string             `json:"found_in"`    // whose voice it is in now, when this clip is only a guess
+	Fit        float64            `json:"fit"`         // similarity to the person: the lowest need an ear first
 }
 
 // PersonVoice is what a person says in one recording.
@@ -313,24 +321,28 @@ func (s *Service) Person(ctx context.Context, personID uint) (*PersonDetail, err
 		} else {
 			voice.Title = "Deleted recording"
 		}
+		// A recording must not vouch for itself when the person is known from others.
+		print := st.prints[personID]
+		for _, l := range st.lessons {
+			if l.sample == v.ID && l.person == personID {
+				print = st.without(l)
+			}
+		}
 		if voice.Named {
 			voice.Confirmed = v.Status == models.VoiceConfirmed
 			if like, ok := st.suspects[v.ID]; ok {
 				voice.SoundsLike = &like
 			}
-			print := st.prints[personID]
-			for _, l := range st.lessons {
-				if l.sample == v.ID {
-					print = st.without(l)
-				}
-			}
 			if print != nil {
 				voice.Match = percent(similarity(v.Embedding, print))
 			}
 		}
+		if print == nil {
+			print = v.Embedding
+		}
 		for _, c := range st.clips[v.ID] {
 			about := c.PersonID != nil && *c.PersonID == personID
-			clip := PersonClip{ID: c.ID, Start: c.Start, End: c.End, Quote: c.Quote, Verdict: c.Verdict}
+			clip := PersonClip{ID: c.ID, Start: c.Start, End: c.End, Quote: c.Quote, Verdict: c.Verdict, Fit: similarity(c.Embedding, print)}
 			switch {
 			case c.Verdict == models.ClipNo && about:
 				voice.Removed = append(voice.Removed, clip)
@@ -340,6 +352,18 @@ func (s *Service) Person(ctx context.Context, personID uint) (*PersonDetail, err
 				other, odd := st.otherPerson(&c, v.Embedding, personID)
 				clip.Verdict, clip.Check, clip.SoundsLike = models.ClipUnheard, odd, st.names[other]
 				voice.Clips = append(voice.Clips, clip)
+			case !voice.Named && exists && c.Verdict == models.ClipUnheard:
+				// A few sentences of this person can be in the voice of someone else.
+				holder := uint(0)
+				clip.FoundIn = "an unnamed voice"
+				if v.PersonID != nil {
+					holder = *v.PersonID
+					clip.FoundIn = st.names[holder]
+				}
+				if other, _ := st.otherPerson(&c, v.Embedding, holder); other == personID {
+					clip.Check = true
+					voice.Clips = append(voice.Clips, clip)
+				}
 			}
 		}
 		if voice.Named || len(voice.Clips)+len(voice.Removed) > 0 {
@@ -400,15 +424,25 @@ func (s *Service) MarkClip(ctx context.Context, clipID uint, verdict models.Clip
 // Name says who a voice is. This trains the person, and names every other
 // unnamed voice that now clearly matches.
 func (s *Service) Name(ctx context.Context, sampleID uint, name string) error {
-	return s.change(ctx, func(tx *gorm.DB) error {
+	var was voiceBefore
+	return s.changeThen(ctx, func() { s.undo[sampleID] = was }, func(tx *gorm.DB) error {
 		var sample models.VoiceSample
 		if err := first(tx, &sample, sampleID); err != nil {
+			return err
+		}
+		was = remember(&sample)
+		var known, now int64
+		if err := tx.Model(&models.Person{}).Count(&known).Error; err != nil {
 			return err
 		}
 		person, err := findOrCreatePerson(tx, name)
 		if err != nil {
 			return err
 		}
+		if err := tx.Model(&models.Person{}).Count(&now).Error; err != nil {
+			return err
+		}
+		was.created = now > known
 		// The same name again means that the user is sure of it.
 		sure := sample.Status == models.VoiceConfirmed && sample.PersonID != nil && *sample.PersonID == person.ID
 		if err := assign(tx, &sample, person, models.VoiceConfirmed); err != nil {
@@ -418,9 +452,28 @@ func (s *Service) Name(ctx context.Context, sampleID uint, name string) error {
 	})
 }
 
+// voiceBefore is a voice as it was before an answer of the user.
+type voiceBefore struct {
+	person    uint // 0: it had no name
+	status    models.VoiceStatus
+	settled   bool
+	notPeople []uint
+	yes       []uint // confirmed clips that the answer changed
+	created   bool   // the answer added a new person
+}
+
+func remember(v *models.VoiceSample) voiceBefore {
+	was := voiceBefore{status: v.Status, settled: v.Settled, notPeople: slices.Clone(v.NotPeople)}
+	if v.PersonID != nil {
+		was.person = *v.PersonID
+	}
+	return was
+}
+
 // Reject says that voices are not a given person. A voice with that name loses it.
 func (s *Service) Reject(ctx context.Context, sampleIDs []uint, personID uint) error {
-	return s.change(ctx, func(tx *gorm.DB) error {
+	before := map[uint]voiceBefore{}
+	return s.changeThen(ctx, func() { maps.Copy(s.undo, before) }, func(tx *gorm.DB) error {
 		var samples []models.VoiceSample
 		if err := tx.Where("id IN ?", sampleIDs).Find(&samples).Error; err != nil {
 			return err
@@ -430,9 +483,15 @@ func (s *Service) Reject(ctx context.Context, sampleIDs []uint, personID uint) e
 				if *samples[i].PersonID != personID {
 					continue // got another name in the meantime
 				}
-				if err := tx.Model(&models.VoiceClip{}).
+				was := remember(&samples[i])
+				confirmed := tx.Model(&models.VoiceClip{}).
 					Where("sample_id = ? AND person_id = ? AND verdict = ?", samples[i].ID, personID, models.ClipYes).
-					Updates(map[string]any{"verdict": models.ClipUnheard, "person_id": nil}).Error; err != nil {
+					Session(&gorm.Session{})
+				if err := confirmed.Pluck("id", &was.yes).Error; err != nil {
+					return err
+				}
+				before[samples[i].ID] = was
+				if err := confirmed.Updates(map[string]any{"verdict": models.ClipUnheard, "person_id": nil}).Error; err != nil {
 					return err
 				}
 				if err := unname(tx, &samples[i], true); err != nil {
@@ -449,6 +508,113 @@ func (s *Service) Reject(ctx context.Context, sampleIDs []uint, personID uint) e
 		}
 		return nil
 	})
+}
+
+// Undo takes back the last Name or Reject of a voice.
+func (s *Service) Undo(ctx context.Context, sampleID uint) error {
+	return s.changeThen(ctx, func() { delete(s.undo, sampleID) }, func(tx *gorm.DB) error {
+		was, ok := s.undo[sampleID]
+		if !ok {
+			return ErrNotFound
+		}
+		var sample models.VoiceSample
+		if err := first(tx, &sample, sampleID); err != nil {
+			return err
+		}
+		if was.person == 0 {
+			if sample.PersonID == nil {
+				return nil // lost the name in another way
+			}
+			person := *sample.PersonID
+			if err := unname(tx, &sample, false); err != nil {
+				return err
+			}
+			if err := tx.Model(&sample).Select("Status", "NotPeople").
+				Updates(&models.VoiceSample{Status: was.status, NotPeople: was.notPeople}).Error; err != nil {
+				return err
+			}
+			if was.created {
+				return dropUnused(tx, person)
+			}
+			return nil
+		}
+		var person models.Person
+		if err := first(tx, &person, was.person); err != nil {
+			return err
+		}
+		if err := tx.Model(&models.VoiceClip{}).
+			Where("sample_id = ? AND id IN ? AND verdict = ?", sampleID, was.yes, models.ClipUnheard).
+			Updates(map[string]any{"verdict": models.ClipYes, "person_id": person.ID}).Error; err != nil {
+			return err
+		}
+		sample.Settled, sample.NotPeople = was.settled, was.notPeople
+		return assign(tx, &sample, &person, was.status)
+	})
+}
+
+// dropUnused removes a person who was added by mistake, with the names that were given
+// automatically because of it. Someone the user confirmed elsewhere stays.
+func dropUnused(tx *gorm.DB, person uint) error {
+	var uses int64
+	if err := tx.Model(&models.VoiceSample{}).Where("person_id = ? AND status = ?", person, models.VoiceConfirmed).Count(&uses).Error; err != nil || uses > 0 {
+		return err
+	}
+	if err := tx.Model(&models.VoiceClip{}).Where("person_id = ?", person).Count(&uses).Error; err != nil || uses > 0 {
+		return err
+	}
+	var named []models.VoiceSample
+	if err := tx.Where("person_id = ?", person).Find(&named).Error; err != nil {
+		return err
+	}
+	for i := range named {
+		if err := unname(tx, &named[i], false); err != nil {
+			return err
+		}
+	}
+	return tx.Delete(&models.Person{}, person).Error
+}
+
+// Find looks for a person in every voice that the user did not name, also in voices that
+// were rejected or ignored before. It returns how many voices got the name. They are
+// named automatically, so they teach nothing until the user confirms them.
+func (s *Service) Find(ctx context.Context, personID uint) (int, error) {
+	found := 0
+	err := s.change(ctx, func(tx *gorm.DB) error {
+		var person models.Person
+		if err := first(tx, &person, personID); err != nil {
+			return err
+		}
+		var samples []models.VoiceSample
+		if err := tx.Find(&samples).Error; err != nil {
+			return err
+		}
+		var yes []models.VoiceClip
+		if err := tx.Where("verdict = ?", models.ClipYes).Find(&yes).Error; err != nil {
+			return err
+		}
+		prints := learn(samples, yes).prints
+		for i := range samples {
+			v := samples[i]
+			if v.PersonID != nil {
+				continue // confirmed, or clearly someone else
+			}
+			rejected := slices.Contains(v.NotPeople, personID)
+			v.NotPeople = slices.DeleteFunc(slices.Clone(v.NotPeople), func(id uint) bool { return id == personID })
+			best, match := bestPerson(&v, prints)
+			// With every recording rejected there is no voice left to compare with:
+			// the rejected ones are then the only trace of this person.
+			lost := rejected && prints[personID] == nil
+			if !lost && (best != personID || match < SuggestPercent) {
+				continue
+			}
+			if err := assign(tx, &v, &person, models.VoiceAuto); err != nil {
+				return err
+			}
+			found++
+		}
+		return nil
+	})
+	return found, err
 }
 
 // Ignore stops asking about voices.
@@ -599,14 +765,23 @@ func (s *Service) Clip(ctx context.Context, clipID uint) (audioPath string, star
 
 // change runs fn and then brings the automatic names up to date.
 func (s *Service) change(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	return s.changeThen(ctx, func() {}, fn)
+}
+
+// changeThen is change with a step that only runs after the change was saved.
+func (s *Service) changeThen(ctx context.Context, saved func(), fn func(tx *gorm.DB) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
 		return nameMatches(tx)
 	})
+	if err == nil {
+		saved()
+	}
+	return err
 }
 
 // nameMatches names every pending voice that clearly matches a person. It also looks again

@@ -488,6 +488,136 @@ func TestRejectTakesTheNameFromARecording(t *testing.T) {
 	require.Equal(t, "Anna", f.name("a", "SPEAKER_00"))
 }
 
+func TestUndoRejectBringsEverythingBack(t *testing.T) {
+	f := setup(t)
+	anna := voice(1, 0.95, 1)
+	f.clipJob("a", map[string][]adapters.ClipPrint{"SPEAKER_00": clips(anna, anna, anna)})
+	id := f.sample("a", "SPEAKER_00").ID
+	require.NoError(t, f.s.Name(ctx, id, "Anna"))
+	require.NoError(t, f.s.Name(ctx, id, "Anna")) // sure
+	person := f.person("Anna").ID
+	require.NoError(t, f.s.MarkClip(ctx, f.clipsOf("a", "SPEAKER_00")[0].ID, models.ClipYes, person, ""))
+	require.NoError(t, f.s.Reject(ctx, []uint{id}, person))
+	require.Empty(t, f.person("Anna").Voices)
+
+	require.NoError(t, f.s.Undo(ctx, id))
+	v := f.sample("a", "SPEAKER_00")
+	require.Equal(t, models.VoiceConfirmed, v.Status)
+	require.True(t, v.Settled)
+	require.Empty(t, v.NotPeople)
+	require.Equal(t, "Anna", f.name("a", "SPEAKER_00"))
+	require.Equal(t, models.ClipYes, f.clipsOf("a", "SPEAKER_00")[0].Verdict)
+	require.ErrorIs(t, f.s.Undo(ctx, id), ErrNotFound)
+}
+
+func TestFindLooksAgain(t *testing.T) {
+	f := setup(t)
+	f.job("a", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 1), "SPEAKER_01": voice(2, 0.95, 1)})
+	f.job("b", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 2)})
+	f.job("c", map[string][]float32{"SPEAKER_00": voice(3, 0.95, 3)})
+	f.scan()
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_00").ID, "Anna"))
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_01").ID, "Beth"))
+	person := f.person("Anna").ID
+	a, b, c := f.sample("a", "SPEAKER_00").ID, f.sample("b", "SPEAKER_00").ID, f.sample("c", "SPEAKER_00").ID
+
+	// Every recording was rejected, so nothing is left to compare with.
+	require.NoError(t, f.s.Reject(ctx, []uint{a}, person))
+	require.NoError(t, f.s.Reject(ctx, []uint{b}, person))
+	require.Empty(t, f.person("Anna").Voices)
+	found, err := f.s.Find(ctx, person)
+	require.NoError(t, err)
+	require.Equal(t, 2, found)
+	require.Len(t, f.person("Anna").Voices, 2)
+	require.Equal(t, models.VoiceAuto, f.sample("a", "SPEAKER_00").Status)
+	require.Equal(t, "Beth", f.name("a", "SPEAKER_01"))
+
+	// With a known voice, only a rejected voice that sounds like it comes back.
+	require.NoError(t, f.s.Name(ctx, a, "Anna"))
+	require.NoError(t, f.s.Reject(ctx, []uint{b, c}, person))
+	found, err = f.s.Find(ctx, person)
+	require.NoError(t, err)
+	require.Equal(t, 1, found)
+	require.Equal(t, "Anna", f.name("b", "SPEAKER_00"))
+	require.Empty(t, f.name("c", "SPEAKER_00"))
+	_, err = f.s.Find(ctx, 999)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestClipsInTheVoiceOfSomeoneElseAreOffered(t *testing.T) {
+	f := setup(t)
+	anna, beth := voice(1, 0.95, 1), voice(2, 0.95, 2)
+	f.clipJob("a", map[string][]adapters.ClipPrint{"SPEAKER_00": clips(anna, anna, anna, beth)})
+	f.clipJob("b", map[string][]adapters.ClipPrint{"SPEAKER_00": clips(beth, beth, beth)})
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_00").ID, "Anna"))
+	require.NoError(t, f.s.Name(ctx, f.sample("b", "SPEAKER_00").ID, "Beth"))
+
+	offered := func() (found []PersonClip) {
+		for _, v := range f.person("Beth").Voices {
+			if !v.Named {
+				found = append(found, v.Clips...)
+			}
+		}
+		return found
+	}
+	require.Len(t, offered(), 1)
+	require.True(t, offered()[0].Check)
+	require.Equal(t, "Anna", offered()[0].FoundIn)
+	own := f.person("Anna").Voices[0].Clips
+	require.Less(t, own[3].Fit, own[0].Fit)
+
+	require.NoError(t, f.s.MarkClip(ctx, offered()[0].ID, models.ClipNo, f.person("Beth").ID, ""))
+	require.Empty(t, offered())
+	require.Len(t, f.person("Anna").Voices[0].Clips, 4)
+}
+
+func TestUndoNameRemovesAPersonAddedByMistake(t *testing.T) {
+	f := setup(t)
+	f.job("a", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 1)})
+	f.job("b", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 2)})
+	f.scan()
+	id := f.sample("a", "SPEAKER_00").ID
+	require.NoError(t, f.s.Name(ctx, id, "Crhis"))
+	require.Equal(t, "Crhis", f.name("b", "SPEAKER_00"))
+	require.NoError(t, f.s.Undo(ctx, id))
+	require.Empty(t, f.overview().People)
+	require.Len(t, f.overview().Unnamed, 1)
+	require.Empty(t, f.name("a", "SPEAKER_00"))
+	require.Empty(t, f.name("b", "SPEAKER_00"))
+
+	// Another name on a named voice: undo gives the first name back.
+	require.NoError(t, f.s.Name(ctx, id, "Chris"))
+	require.NoError(t, f.s.Name(ctx, id, "Anna"))
+	require.NoError(t, f.s.Undo(ctx, id))
+	require.Equal(t, "Chris", f.name("a", "SPEAKER_00"))
+}
+
+func TestChecksAskAboutVoicesFirstThenClips(t *testing.T) {
+	f := setup(t)
+	anna, beth := voice(1, 0.95, 1), voice(2, 0.95, 2)
+	f.clipJob("a", map[string][]adapters.ClipPrint{"SPEAKER_00": clips(anna, anna, anna, beth)})
+	f.clipJob("b", map[string][]adapters.ClipPrint{"SPEAKER_00": clips(beth, beth, beth)})
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_00").ID, "Anna"))
+	require.NoError(t, f.s.Name(ctx, f.sample("b", "SPEAKER_00").ID, "Beth"))
+	f.job("c", map[string][]float32{"SPEAKER_00": voice(3, 0.95, 3)})
+	f.scan()
+
+	checks, err := f.s.Checks(ctx)
+	require.NoError(t, err)
+	require.Len(t, checks, 2)
+	require.Equal(t, f.sample("c", "SPEAKER_00").ID, checks[0].Voice)
+	require.Empty(t, checks[0].Person)
+	require.Zero(t, checks[1].Voice)
+	require.Equal(t, "Anna", checks[1].Person)
+	require.Equal(t, []string{"Beth", "Anna"}, checks[1].Options)
+
+	require.NoError(t, f.s.MarkClip(ctx, checks[1].Clips[0], models.ClipYes, 0, "Beth"))
+	require.NoError(t, f.s.Name(ctx, checks[0].Voice, "Carl"))
+	checks, err = f.s.Checks(ctx)
+	require.NoError(t, err)
+	require.Empty(t, checks)
+}
+
 func TestQuoteIsWhatTheClipSays(t *testing.T) {
 	text := `{"segments":[{"start":0,"end":20,"text":"one two three","speaker":"A"}],
 		"word_segments":[{"start":1,"end":2,"word":"one"},{"start":6,"end":7,"word":"two"},{"start":12,"end":13,"word":"three"}]}`

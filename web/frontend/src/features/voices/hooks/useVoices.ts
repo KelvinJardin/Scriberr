@@ -48,6 +48,8 @@ export interface PersonClip {
     verdict: "" | "yes" | "no";
     check: boolean;
     sounds_like: string;
+    found_in: string; // whose voice it is in now, when this clip is only a guess
+    fit: number; // likeness to the person; only good for comparing clips
 }
 
 export interface PersonVoice {
@@ -76,6 +78,19 @@ export interface Voices {
     doubts: Doubt[];
     people: KnownPerson[];
     waiting: number;
+    found?: number; // voices that got the name, after looking for a person
+}
+
+/** One question: who is this? */
+export interface VoiceCheck {
+    voice: number; // the answer names this whole voice; 0 when it is about one clip
+    clips: number[];
+    person: string; // the name it has now
+    quote: string;
+    job_id: string;
+    title: string;
+    date: string;
+    options: string[]; // the most likely first
 }
 
 const queryKey = ["voices"];
@@ -92,6 +107,20 @@ export function useVoices() {
         },
         // Voices are read in the background: look more often while that goes on.
         refetchInterval: (query) => (query.state.data?.waiting ? 15_000 : 60_000),
+    });
+}
+
+/** Everything Scriberr is not sure of, for all people. */
+export function useVoiceChecks() {
+    const { getAuthHeaders } = useAuth();
+    return useQuery({
+        queryKey: [...queryKey, "checks"],
+        queryFn: async (): Promise<VoiceCheck[]> => {
+            const response = await fetch("/api/v1/voices/checks", { headers: getAuthHeaders() });
+            if (response.status === 404) return []; // voice learning is off
+            if (!response.ok) throw new Error("Failed to load the checks");
+            return response.json();
+        },
     });
 }
 
@@ -188,6 +217,7 @@ export function useVoiceChange() {
         onSuccess: (voices) => {
             queryClient.setQueryData(queryKey, voices);
             queryClient.invalidateQueries({ queryKey: [...queryKey, "person"] });
+            queryClient.invalidateQueries({ queryKey: [...queryKey, "checks"] });
             queryClient.invalidateQueries({ queryKey: ["speakerMappings"] });
         },
         onError: () => queryClient.invalidateQueries({ queryKey }),

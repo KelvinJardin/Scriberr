@@ -33,6 +33,17 @@ type RejectVoiceRequest struct {
 	PersonID uint   `json:"person_id" binding:"required"`
 }
 
+// UndoVoiceRequest says which voice to put back
+type UndoVoiceRequest struct {
+	ID uint `json:"id" binding:"required"`
+}
+
+// FindPersonResult is the new state with the number of voices that got the name
+type FindPersonResult struct {
+	*voices.Overview
+	Found int `json:"found"`
+}
+
 // IgnoreVoiceRequest lists voices to stop asking about
 type IgnoreVoiceRequest struct {
 	IDs []uint `json:"ids" binding:"required"`
@@ -103,6 +114,69 @@ func (h *Handler) RejectVoice(c *gin.Context) {
 		return
 	}
 	h.voiceResult(c, h.voices.Reject(c.Request.Context(), req.IDs, req.PersonID))
+}
+
+// UndoVoice takes back the last answer about a whole voice
+// @Summary Undo naming or rejecting a voice
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param request body UndoVoiceRequest true "Voice"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/undo [post]
+func (h *Handler) UndoVoice(c *gin.Context) {
+	var req UndoVoiceRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.Undo(c.Request.Context(), req.ID))
+}
+
+// FindPerson looks for a person in every voice the user did not name
+// @Summary Find a person in more recordings
+// @Description Looks again at every voice without a name, also at voices that were rejected as this person
+// @Tags voices
+// @Produce json
+// @Param id path int true "Person ID"
+// @Success 200 {object} FindPersonResult
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/people/{id}/find [post]
+func (h *Handler) FindPerson(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	found, err := h.voices.Find(c.Request.Context(), id)
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	overview, err := h.voices.Overview(c.Request.Context())
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, FindPersonResult{Overview: overview, Found: found})
+}
+
+// GetVoiceChecks lists everything that is not certain, for all people
+// @Summary List voices and clips to check
+// @Tags voices
+// @Produce json
+// @Success 200 {array} voices.Check
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/checks [get]
+func (h *Handler) GetVoiceChecks(c *gin.Context) {
+	checks, err := h.voices.Checks(c.Request.Context())
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, checks)
 }
 
 // IgnoreVoice stops asking about voices

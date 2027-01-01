@@ -1,17 +1,19 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronRight, Loader2 } from "lucide-react";
+import { ChevronRight, Loader2, Play } from "lucide-react";
 import { Header } from "@/components/Header";
+import { Button } from "@/components/ui/button";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { DoubtCard, VoiceCard } from "@/features/voices/components/VoiceCards";
 import { useClipPlayer } from "@/features/voices/hooks/useClipPlayer";
-import { useVoiceChange, useVoices } from "@/features/voices/hooks/useVoices";
+import { useVoiceChange, useVoiceChecks, useVoices } from "@/features/voices/hooks/useVoices";
 import { count, findPerson, PEOPLE_LIST } from "@/features/voices/utils";
 
 const headingClass = "mb-3 text-lg font-semibold text-[var(--text-primary)]";
 
 export function VoicesPage() {
 	const { data: voices, isLoading, error: loadError } = useVoices();
+	const { data: checks } = useVoiceChecks();
 	const change = useVoiceChange();
 	const player = useClipPlayer();
 	const [named, setNamed] = useState("");
@@ -54,6 +56,12 @@ export function VoicesPage() {
 					<datalist id={PEOPLE_LIST}>
 						{voices.people.map((p) => <option key={p.id} value={p.name} />)}
 					</datalist>
+
+					{checks && checks.length > 0 && (
+						<Button variant="brand" className="h-12 w-full text-base" asChild>
+							<Link to="/voices/check"><Play className="h-4 w-4" /> Play all and choose ({checks.length})</Link>
+						</Button>
+					)}
 
 					{voices.waiting > 0 && (
 						<p className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
