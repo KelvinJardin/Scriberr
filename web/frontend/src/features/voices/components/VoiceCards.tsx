@@ -98,7 +98,7 @@ export function VoiceCard({ voice, busy, player, onName, onReject, onIgnore }: V
 						placeholder="Name"
 						aria-label={`Name for ${voice.speaker} in ${voice.title}`}
 					/>
-					<Button type="button" size="lg" variant="ghost" disabled={busy} onClick={onIgnore}>Skip</Button>
+					<Button type="button" size="lg" variant="ghost" disabled={busy} onClick={onIgnore}>Don't know</Button>
 					<Button type="submit" size="lg" variant={name.trim() ? "brand" : "outline"} disabled={busy || !name.trim()}>Save</Button>
 				</form>
 			)}

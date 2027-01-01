@@ -602,7 +602,7 @@ func TestChecksAskAboutVoicesFirstThenClips(t *testing.T) {
 	f.job("c", map[string][]float32{"SPEAKER_00": voice(3, 0.95, 3)})
 	f.scan()
 
-	checks, err := f.s.Checks(ctx)
+	checks, err := f.s.Checks(ctx, "")
 	require.NoError(t, err)
 	require.Len(t, checks, 2)
 	require.Equal(t, f.sample("c", "SPEAKER_00").ID, checks[0].Voice)
@@ -613,7 +613,7 @@ func TestChecksAskAboutVoicesFirstThenClips(t *testing.T) {
 
 	require.NoError(t, f.s.MarkClip(ctx, checks[1].Clips[0], models.ClipYes, 0, "Beth"))
 	require.NoError(t, f.s.Name(ctx, checks[0].Voice, "Carl"))
-	checks, err = f.s.Checks(ctx)
+	checks, err = f.s.Checks(ctx, "")
 	require.NoError(t, err)
 	require.Empty(t, checks)
 }
@@ -623,4 +623,103 @@ func TestQuoteIsWhatTheClipSays(t *testing.T) {
 		"word_segments":[{"start":1,"end":2,"word":"one"},{"start":6,"end":7,"word":"two"},{"start":12,"end":13,"word":"three"}]}`
 	require.Equal(t, "two", parseTranscript(&text).quote(5, 10))
 	require.Empty(t, parseTranscript(nil).quote(0, 5))
+}
+
+func TestRecordingTellsWhoIsSure(t *testing.T) {
+	f := setup(t)
+	f.job("a", map[string][]float32{"SPEAKER_00": voice(1, 1, 0), "SPEAKER_01": voice(2, 1, 0)})
+	f.scan()
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_00").ID, "Kelv"))
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_01").ID, "Andy"))
+	require.NoError(t, f.s.SetMe(ctx, *f.sample("a", "SPEAKER_01").PersonID, true))
+	require.NoError(t, f.s.SetMe(ctx, *f.sample("a", "SPEAKER_00").PersonID, true))
+
+	f.job("b", map[string][]float32{
+		"SPEAKER_00": voice(1, 0.95, 1), // sure
+		"SPEAKER_01": voice(2, 0.70, 2), // a guess
+		"SPEAKER_02": voice(3, 1, 0),    // new
+	})
+	f.job("c", nil)
+	unread, err := f.s.Recording(ctx, "b")
+	require.NoError(t, err)
+	require.False(t, unread.Read)
+	f.scan()
+
+	b, err := f.s.Recording(ctx, "b")
+	require.NoError(t, err)
+	require.True(t, b.Read)
+	require.Equal(t, "Kelv", b.Me)
+	require.Equal(t, 2, b.Ask)
+	require.Equal(t, []Certainty{Known, Unsure, Unknown}, []Certainty{b.Voices[0].Certainty, b.Voices[1].Certainty, b.Voices[2].Certainty})
+	require.Equal(t, []string{"Kelv", "Andy", ""}, []string{b.Voices[0].Name, b.Voices[1].Name, b.Voices[2].Name})
+
+	checks, err := f.s.Checks(ctx, "b")
+	require.NoError(t, err)
+	require.Len(t, checks, 2)
+	require.True(t, checks[0].Unknown)
+	none, err := f.s.Checks(ctx, "a")
+	require.NoError(t, err)
+	require.Empty(t, none)
+
+	all, err := f.s.Recordings(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+	_, err = f.s.Recording(ctx, "missing")
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestShortVoicesDoNotHoldARecording(t *testing.T) {
+	f := setup(t)
+	f.jobSeconds("a", 7, map[string][]float32{"SPEAKER_00": voice(1, 1, 0)})
+	f.scan()
+	a, err := f.s.Recording(ctx, "a")
+	require.NoError(t, err)
+	require.Zero(t, a.Ask)
+	checks, err := f.s.Checks(ctx, "a") // but the user can still name it
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+}
+
+func TestUnknownVoiceGetsItsNameLater(t *testing.T) {
+	f := setup(t)
+	f.job("a", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 1)})
+	f.scan()
+	id := f.sample("a", "SPEAKER_00").ID
+	require.NoError(t, f.s.Ignore(ctx, []uint{id}))
+	a, err := f.s.Recording(ctx, "a")
+	require.NoError(t, err)
+	require.Zero(t, a.Ask)
+	require.Equal(t, Unknown, a.Voices[0].Certainty)
+
+	require.NoError(t, f.s.Undo(ctx, id))
+	require.Equal(t, models.VoicePending, f.sample("a", "SPEAKER_00").Status)
+	require.NoError(t, f.s.Ignore(ctx, []uint{id}))
+
+	f.job("b", map[string][]float32{"SPEAKER_00": voice(1, 0.95, 2)})
+	f.scan()
+	require.NoError(t, f.s.Name(ctx, f.sample("b", "SPEAKER_00").ID, "Matt"))
+	require.Equal(t, "Matt", f.name("a", "SPEAKER_00"))
+}
+
+func TestMovedClipsAndMergedMe(t *testing.T) {
+	f := setup(t)
+	f.job("a", map[string][]float32{"SPEAKER_00": voice(1, 1, 0), "SPEAKER_01": voice(2, 1, 0)})
+	f.fake.voices["a"]["SPEAKER_00"] = append(f.fake.voices["a"]["SPEAKER_00"], adapters.ClipPrint{Start: 60, End: 65, Embedding: voice(1, 0.9, 1)})
+	f.scan()
+	zero := f.sample("a", "SPEAKER_00")
+	require.NoError(t, f.s.Name(ctx, zero.ID, "Kelv"))
+	require.NoError(t, f.s.Name(ctx, f.sample("a", "SPEAKER_01").ID, "Andy"))
+	var clip models.VoiceClip
+	require.NoError(t, f.db.First(&clip, "sample_id = ? AND start = 60", zero.ID).Error)
+	require.NoError(t, f.s.MarkClip(ctx, clip.ID, models.ClipYes, 0, "Andy"))
+	a, err := f.s.Recording(ctx, "a")
+	require.NoError(t, err)
+	require.Equal(t, []MovedClip{{Speaker: "SPEAKER_00", Start: 60, End: 65, Name: "Andy"}}, a.Moved)
+
+	kelv, andy := *f.sample("a", "SPEAKER_00").PersonID, *f.sample("a", "SPEAKER_01").PersonID
+	require.NoError(t, f.s.SetMe(ctx, kelv, true))
+	require.NoError(t, f.s.RenamePerson(ctx, kelv, "Andy"))
+	p, err := f.s.Person(ctx, andy)
+	require.NoError(t, err)
+	require.True(t, p.Me)
 }

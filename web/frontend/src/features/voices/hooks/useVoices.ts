@@ -35,6 +35,7 @@ export interface Doubt {
 export interface KnownPerson {
     id: number;
     name: string;
+    me: boolean;
     confirmed: number;
     recordings: number;
     to_check: number;
@@ -70,6 +71,7 @@ export interface PersonVoice {
 export interface PersonDetail {
     id: number;
     name: string;
+    me: boolean;
     voices: PersonVoice[];
 }
 
@@ -91,6 +93,29 @@ export interface VoiceCheck {
     title: string;
     date: string;
     options: string[]; // the most likely first
+    unknown: boolean; // "I don't know" is a possible answer
+}
+
+/** One speaker of a recording. */
+export interface RecordingVoice {
+    id: number;
+    speaker: string;
+    person_id: number;
+    name: string;
+    named: boolean; // false: the name is only a suggestion
+    certainty: "known" | "unsure" | "unknown";
+    confirmed: boolean;
+    match: number;
+    clips: number[];
+    unheard: number; // clips without an answer
+}
+
+export interface RecordingSpeakers {
+    job_id: string;
+    read: boolean; // false: the voices are still being read
+    to_check: number;
+    me: string;
+    voices: RecordingVoice[];
 }
 
 const queryKey = ["voices"];
@@ -110,17 +135,32 @@ export function useVoices() {
     });
 }
 
-/** Everything Scriberr is not sure of, for all people. */
-export function useVoiceChecks() {
+/** Everything Scriberr is not sure of, in all recordings or in one. */
+export function useVoiceChecks(recording = "") {
     const { getAuthHeaders } = useAuth();
     return useQuery({
-        queryKey: [...queryKey, "checks"],
+        queryKey: [...queryKey, "checks", recording],
         queryFn: async (): Promise<VoiceCheck[]> => {
-            const response = await fetch("/api/v1/voices/checks", { headers: getAuthHeaders() });
+            const response = await fetch(`/api/v1/voices/checks?recording=${encodeURIComponent(recording)}`, { headers: getAuthHeaders() });
             if (response.status === 404) return []; // voice learning is off
             if (!response.ok) throw new Error("Failed to load the checks");
             return response.json();
         },
+    });
+}
+
+/** Who speaks in one recording. Null while there is nothing to tell. */
+export function useRecordingVoices(jobId: string) {
+    const { getAuthHeaders } = useAuth();
+    return useQuery({
+        queryKey: [...queryKey, "recording", jobId],
+        queryFn: async (): Promise<RecordingSpeakers | null> => {
+            const response = await fetch(`/api/v1/voices/recordings/${encodeURIComponent(jobId)}`, { headers: getAuthHeaders() });
+            if (response.status === 404) return null;
+            if (!response.ok) throw new Error("Failed to load the voices");
+            return response.json();
+        },
+        refetchInterval: (query) => (query.state.data?.read === false ? 15_000 : false),
     });
 }
 
@@ -218,6 +258,7 @@ export function useVoiceChange() {
             queryClient.setQueryData(queryKey, voices);
             queryClient.invalidateQueries({ queryKey: [...queryKey, "person"] });
             queryClient.invalidateQueries({ queryKey: [...queryKey, "checks"] });
+            queryClient.invalidateQueries({ queryKey: [...queryKey, "recording"] });
             queryClient.invalidateQueries({ queryKey: ["speakerMappings"] });
         },
         onError: () => queryClient.invalidateQueries({ queryKey }),

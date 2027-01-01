@@ -21,6 +21,7 @@ import { TranscriptSection } from "./audio-detail/TranscriptSection";
 import { ExecutionInfoDialog } from "./audio-detail/ExecutionInfoDialog";
 import { LogsDialog } from "./audio-detail/LogsDialog";
 import { SummaryDialog } from "./audio-detail/SummaryDialog";
+import { RecordingVoices } from "@/features/voices/components/RecordingVoices";
 import { ChatSidePanel } from "./ChatSidePanel";
 import { useIsMobile } from "@/hooks/use-mobile";
 
@@ -370,6 +371,8 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                         />
                                     </div>
                                 </div>
+
+                                <RecordingVoices jobId={audioId} />
 
                                 {/* Transcript */}
                                 <TranscriptSectionWrapper

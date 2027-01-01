@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, ChevronDown, Loader2, Pencil, Play, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Loader2, Pencil, Play, Search, Trash2, UserRound, X } from "lucide-react";
 import { Header } from "@/components/Header";
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Button } from "@/components/ui/button";
@@ -180,6 +180,16 @@ function Person({ id }: { id: number }) {
 					</p>
 					<Button size="lg" variant="outline" className="mt-3" disabled={busy} onClick={find}>
 						<Search className="h-4 w-4" /> Find more of {person.name}
+					</Button>
+					<Button
+						size="lg"
+						variant={person.me ? "brand" : "outline"}
+						className="ml-2 mt-3"
+						disabled={busy}
+						aria-pressed={person.me}
+						onClick={() => change.mutate({ method: "PUT", path: `people/${id}/me`, body: { me: !person.me } })}
+					>
+						<UserRound className="h-4 w-4" /> This is me
 					</Button>
 					<div className="sticky top-0 z-30 bg-[var(--bg-main)] text-sm" aria-live="polite">
 						{error

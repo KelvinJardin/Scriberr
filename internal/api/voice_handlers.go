@@ -56,6 +56,11 @@ type MarkClipRequest struct {
 	Name     string             `json:"name"`      // for yes: a name instead of person_id
 }
 
+// SetMeRequest says whether a person is the user
+type SetMeRequest struct {
+	Me bool `json:"me"`
+}
+
 // RenamePersonRequest holds the new name of a person
 type RenamePersonRequest struct {
 	Name string `json:"name" binding:"required"`
@@ -166,17 +171,76 @@ func (h *Handler) FindPerson(c *gin.Context) {
 // @Summary List voices and clips to check
 // @Tags voices
 // @Produce json
+// @Param recording query string false "Only ask about this recording"
 // @Success 200 {array} voices.Check
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Router /api/v1/voices/checks [get]
 func (h *Handler) GetVoiceChecks(c *gin.Context) {
-	checks, err := h.voices.Checks(c.Request.Context())
+	checks, err := h.voices.Checks(c.Request.Context(), c.Query("recording"))
 	if err != nil {
 		h.voiceResult(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, checks)
+}
+
+// GetVoiceRecordings tells who speaks in every finished recording
+// @Summary List who speaks in the recordings
+// @Tags voices
+// @Produce json
+// @Success 200 {array} voices.Recording
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/recordings [get]
+func (h *Handler) GetVoiceRecordings(c *gin.Context) {
+	recordings, err := h.voices.Recordings(c.Request.Context())
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, recordings)
+}
+
+// GetVoiceRecording tells who speaks in one recording
+// @Summary Get who speaks in a recording
+// @Tags voices
+// @Produce json
+// @Param id path string true "Recording ID"
+// @Success 200 {object} voices.Recording
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/recordings/{id} [get]
+func (h *Handler) GetVoiceRecording(c *gin.Context) {
+	recording, err := h.voices.Recording(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, recording)
+}
+
+// SetMe says which person the user is
+// @Summary Mark a person as the user
+// @Tags voices
+// @Accept json
+// @Produce json
+// @Param id path int true "Person ID"
+// @Param request body SetMeRequest true "Whether this is the user"
+// @Success 200 {object} voices.Overview
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/people/{id}/me [put]
+func (h *Handler) SetMe(c *gin.Context) {
+	id, ok := voiceParam(c)
+	if !ok {
+		return
+	}
+	var req SetMeRequest
+	if !bindVoiceRequest(c, &req) {
+		return
+	}
+	h.voiceResult(c, h.voices.SetMe(c.Request.Context(), id, req.Me))
 }
 
 // IgnoreVoice stops asking about voices

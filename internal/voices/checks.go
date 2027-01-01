@@ -21,11 +21,13 @@ type Check struct {
 	Title   string    `json:"title"`
 	Date    time.Time `json:"date"`
 	Options []string  `json:"options"` // who it can be, the most likely first
+	Unknown bool      `json:"unknown"` // "I don't know" is a possible answer
 }
 
 // Checks lists everything Scriberr is not sure of, for all people. Questions about a
 // whole voice come first, because one answer settles many clips.
-func (s *Service) Checks(ctx context.Context) ([]Check, error) {
+// With a job ID it only asks about that recording, also about voices with little speech.
+func (s *Service) Checks(ctx context.Context, jobID string) ([]Check, error) {
 	st, err := s.load(ctx)
 	if err != nil {
 		return nil, err
@@ -42,9 +44,23 @@ func (s *Service) Checks(ctx context.Context) ([]Check, error) {
 	checks, asked := []Check{}, map[uint]bool{}
 	askVoice := func(v *models.VoiceSample) {
 		clips, quote := show(st.clips[v.ID], v)
-		if len(clips) > 0 && !asked[v.ID] {
+		if len(clips) > 0 && !asked[v.ID] && (jobID == "" || v.TranscriptionJobID == jobID) {
 			asked[v.ID] = true
 			checks = append(checks, st.question(v, v.ID, clips, quote, v.Embedding))
+		}
+	}
+	if jobID != "" {
+		// Voices that hold back the recording come first.
+		for _, must := range []bool{true, false} {
+			for i := range st.samples {
+				v := &st.samples[i]
+				if v.TranscriptionJobID != jobID || v.Status == models.VoiceIgnored || v.Seconds < minAskSeconds {
+					continue
+				}
+				if voice := st.speaker(v); voice.Certainty != Known && voice.Ask == must {
+					askVoice(v)
+				}
+			}
 		}
 	}
 	for _, voice := range overview.Unnamed {
@@ -63,7 +79,7 @@ func (s *Service) Checks(ctx context.Context) ([]Check, error) {
 	}
 	for i := range st.samples {
 		v := &st.samples[i]
-		if _, exists := st.jobs[v.TranscriptionJobID]; !exists || v.PersonID == nil || asked[v.ID] {
+		if _, exists := st.jobs[v.TranscriptionJobID]; !exists || v.PersonID == nil || asked[v.ID] || (jobID != "" && v.TranscriptionJobID != jobID) {
 			continue
 		}
 		for _, c := range st.clips[v.ID] {
@@ -81,6 +97,7 @@ func (s *Service) Checks(ctx context.Context) ([]Check, error) {
 func (st *state) question(v *models.VoiceSample, voice uint, clips []uint, quote string, embedding []float32) Check {
 	job := st.jobs[v.TranscriptionJobID]
 	check := Check{Voice: voice, Clips: clips, Quote: quote, JobID: job.ID, Title: job.Title, Date: job.CreatedAt, Options: []string{}}
+	check.Unknown = voice != 0 && v.Status != models.VoiceConfirmed
 	var ids []uint
 	for id := range st.prints {
 		if !slices.Contains(v.NotPeople, id) {

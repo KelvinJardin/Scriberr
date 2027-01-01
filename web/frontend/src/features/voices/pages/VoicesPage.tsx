@@ -111,7 +111,7 @@ export function VoicesPage() {
 											className="flex min-h-14 items-center gap-3 rounded-[var(--radius-card)] px-4 py-2 hover:bg-[var(--secondary)]"
 										>
 											<div className="min-w-0 flex-1">
-												<p className="truncate font-medium text-[var(--text-primary)]">{person.name}</p>
+												<p className="truncate font-medium text-[var(--text-primary)]">{person.name}{person.me && " (you)"}</p>
 												<p className="text-xs text-[var(--text-secondary)]">{count(person.recordings, "recording")}</p>
 											</div>
 											{person.to_check > 0 && (

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
-import { Loader2, SkipForward } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { CircleHelp, Loader2, SkipForward } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CheckLayout, ClipFace } from "@/features/voices/components/CheckLayout";
@@ -9,9 +9,11 @@ import { useClipAnswer, useVoiceChange, useVoiceChecks, useVoices, type VoiceChe
 
 const keyOf = (check: VoiceCheck) => (check.voice ? `voice-${check.voice}` : `clip-${check.clips[0]}`);
 
-/** Who is this? One question at a time, for all people. */
+/** Who is this? One question at a time, for all people, in all recordings or in one. */
 export function ChecksPage() {
-	const { data: checks, isLoading, error: loadError } = useVoiceChecks();
+	const recording = useSearchParams()[0].get("recording") ?? "";
+	const back = recording ? `/audio/${recording}` : "/voices";
+	const { data: checks, isLoading, error: loadError } = useVoiceChecks(recording);
 	const { data: voices } = useVoices();
 	const nameVoice = useVoiceChange();
 	const nameClip = useClipAnswer(0);
@@ -48,6 +50,10 @@ export function ChecksPage() {
 		else nameClip.mutate({ clip: current.clips[0], verdict: "yes", name }, failed);
 		finish(current, false);
 	};
+	const dontKnow = (check: VoiceCheck) => {
+		nameVoice.mutate({ method: "POST", path: "ignore", body: { ids: [check.voice] } }, { onError: () => reopen(check) });
+		finish(check, false);
+	};
 	const undo = ({ check, skipped }: { check: VoiceCheck; skipped: boolean }) => {
 		if (!skipped) {
 			if (check.voice) nameVoice.mutate({ method: "POST", path: "undo", body: { id: check.voice } });
@@ -59,7 +65,7 @@ export function ChecksPage() {
 	const others = (voices?.people ?? []).map((p) => p.name).filter((name) => !current?.options.includes(name));
 	return (
 		<CheckLayout
-			back="/voices"
+			back={back}
 			title="Who is this?"
 			left={open.length}
 			error={nameVoice.error?.message ?? nameClip.error?.message ?? player.error ?? loadError?.message}
@@ -76,6 +82,11 @@ export function ChecksPage() {
 						player={player}
 					/>
 					<Choices options={current.options} now={current.person} others={others} onChoose={choose} />
+					{current.unknown && (
+						<Button variant="outline" className="mt-3 h-14 w-full text-base" onClick={() => dontKnow(current)}>
+							<CircleHelp className="h-5 w-5" /> Don't know
+						</Button>
+					)}
 					<div className="mt-3 flex justify-center gap-2">
 						{current.clips.length > 1 && (
 							<Button size="lg" variant="ghost" onClick={() => setExample(example + 1)}>Play another clip</Button>
@@ -87,7 +98,7 @@ export function ChecksPage() {
 			{checks && !current && (
 				<div className="space-y-3 py-10 text-center">
 					<p className="text-lg font-semibold text-[var(--text-primary)]">All checked</p>
-					<Button size="lg" variant="brand" asChild><Link to="/voices">Done</Link></Button>
+					<Button size="lg" variant="brand" asChild><Link to={back}>Done</Link></Button>
 				</div>
 			)}
 		</CheckLayout>

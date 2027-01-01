@@ -82,6 +82,7 @@ type Doubt struct {
 type KnownPerson struct {
 	ID         uint   `json:"id"`
 	Name       string `json:"name"`
+	Me         bool   `json:"me"` // the user
 	Confirmed  int    `json:"confirmed"`
 	Recordings int    `json:"recordings"`
 	ToCheck    int    `json:"to_check"` // clips that may be someone else
@@ -242,7 +243,7 @@ func (s *Service) overview(ctx context.Context, st *state) (*Overview, error) {
 	})
 	for _, p := range st.people {
 		overview.People = append(overview.People, KnownPerson{
-			ID: p.ID, Name: p.Name, Confirmed: confirmed[p.ID], Recordings: len(recordings[p.ID]), ToCheck: toCheck[p.ID],
+			ID: p.ID, Name: p.Name, Me: p.IsMe, Confirmed: confirmed[p.ID], Recordings: len(recordings[p.ID]), ToCheck: toCheck[p.ID],
 		})
 	}
 	waiting, err := s.waiting(ctx)
@@ -296,6 +297,7 @@ type PersonVoice struct {
 type PersonDetail struct {
 	ID     uint          `json:"id"`
 	Name   string        `json:"name"`
+	Me     bool          `json:"me"`     // the user
 	Voices []PersonVoice `json:"voices"` // newest recording first
 }
 
@@ -310,6 +312,11 @@ func (s *Service) Person(ctx context.Context, personID uint) (*PersonDetail, err
 		return nil, ErrNotFound
 	}
 	detail := &PersonDetail{ID: personID, Name: name, Voices: []PersonVoice{}}
+	for _, p := range st.people {
+		if p.ID == personID {
+			detail.Me = p.IsMe
+		}
+	}
 	for _, v := range st.samples {
 		job, exists := st.jobs[v.TranscriptionJobID]
 		voice := PersonVoice{
@@ -510,7 +517,7 @@ func (s *Service) Reject(ctx context.Context, sampleIDs []uint, personID uint) e
 	})
 }
 
-// Undo takes back the last Name or Reject of a voice.
+// Undo takes back the last Name, Reject or Ignore of a voice.
 func (s *Service) Undo(ctx context.Context, sampleID uint) error {
 	return s.changeThen(ctx, func() { delete(s.undo, sampleID) }, func(tx *gorm.DB) error {
 		was, ok := s.undo[sampleID]
@@ -523,7 +530,7 @@ func (s *Service) Undo(ctx context.Context, sampleID uint) error {
 		}
 		if was.person == 0 {
 			if sample.PersonID == nil {
-				return nil // lost the name in another way
+				return tx.Model(&sample).Update("status", was.status).Error // the user did not know who it is
 			}
 			person := *sample.PersonID
 			if err := unname(tx, &sample, false); err != nil {
@@ -617,12 +624,29 @@ func (s *Service) Find(ctx context.Context, personID uint) (int, error) {
 	return found, err
 }
 
-// Ignore stops asking about voices.
+// Ignore stops asking about voices that the user does not know. They still get a name
+// when they turn out to match someone.
 func (s *Service) Ignore(ctx context.Context, sampleIDs []uint) error {
-	return s.change(ctx, func(tx *gorm.DB) error {
-		return tx.Model(&models.VoiceSample{}).
-			Where("id IN ? AND status = ?", sampleIDs, models.VoicePending).
-			Update("status", models.VoiceIgnored).Error
+	before := map[uint]voiceBefore{}
+	return s.changeThen(ctx, func() { maps.Copy(s.undo, before) }, func(tx *gorm.DB) error {
+		var samples []models.VoiceSample
+		if err := tx.Where("id IN ? AND status IN ?", sampleIDs, []models.VoiceStatus{models.VoicePending, models.VoiceAuto}).
+			Find(&samples).Error; err != nil {
+			return err
+		}
+		for i := range samples {
+			v := &samples[i]
+			before[v.ID] = remember(v)
+			if v.PersonID != nil {
+				if err := unname(tx, v, false); err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(v).Update("status", models.VoiceIgnored).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -642,6 +666,11 @@ func (s *Service) RenamePerson(ctx context.Context, personID uint, name string) 
 		switch {
 		case err == nil:
 			target = other
+			if person.IsMe {
+				if err := tx.Model(&target).Update("is_me", true).Error; err != nil {
+					return err
+				}
+			}
 			if err := tx.Delete(&person).Error; err != nil {
 				return err
 			}
@@ -784,11 +813,11 @@ func (s *Service) changeThen(ctx context.Context, saved func(), fn func(tx *gorm
 	return err
 }
 
-// nameMatches names every pending voice that clearly matches a person. It also looks again
+// nameMatches names every unnamed voice that clearly matches a person. It also looks again
 // at automatic names, because an answer of the user can show that an earlier one was wrong.
 func nameMatches(tx *gorm.DB) error {
 	var samples []models.VoiceSample
-	if err := tx.Where("status <> ?", models.VoiceIgnored).Find(&samples).Error; err != nil {
+	if err := tx.Find(&samples).Error; err != nil {
 		return err
 	}
 	var yes []models.VoiceClip

@@ -12,6 +12,7 @@ import (
 type Person struct {
 	ID        uint      `json:"id" gorm:"primaryKey;autoIncrement"`
 	Name      string    `json:"name" gorm:"type:varchar(100);not null;uniqueIndex"`
+	IsMe      bool      `json:"is_me" gorm:"not null;default:false"` // the user
 	CreatedAt time.Time `json:"created_at" gorm:"autoCreateTime"`
 }
 
@@ -22,7 +23,7 @@ const (
 	VoicePending   VoiceStatus = "pending"   // nobody has named it yet
 	VoiceAuto      VoiceStatus = "auto"      // named by voice match; does not train the person
 	VoiceConfirmed VoiceStatus = "confirmed" // named by the user; trains the person
-	VoiceIgnored   VoiceStatus = "ignored"   // the user does not want to name it
+	VoiceIgnored   VoiceStatus = "ignored"   // the user does not know who it is
 )
 
 // VoiceSample is the voiceprint of one speaker label in one recording.

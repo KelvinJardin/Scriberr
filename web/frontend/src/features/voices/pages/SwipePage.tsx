@@ -29,7 +29,10 @@ function Swipe({ id }: { id: number }) {
 	const [shown, setShown] = useState(0);
 	const [undone, setUndone] = useState<number[]>([]);
 
-	const clips = (person?.voices ?? []).flatMap((voice) => voice.clips.map((clip) => ({ ...clip, voice })));
+	const recording = params.get("recording"); // only the clips of this recording
+	const back = recording ? `/audio/${recording}` : `/voices/${id}`;
+	const voicesHere = (person?.voices ?? []).filter((voice) => !recording || voice.job_id === recording);
+	const clips = voicesHere.flatMap((voice) => voice.clips.map((clip) => ({ ...clip, voice })));
 	const { doubtful, sure } = useSteadyLists(clips.filter((c) => c.verdict !== "yes" && !c.voice.deleted));
 	const all = [...doubtful, ...sure];
 	// Answers make Scriberr sure of other clips: those need no question any more. The clip on
@@ -60,7 +63,7 @@ function Swipe({ id }: { id: number }) {
 	const hint = current && (current.found_in ? `Now in ${current.found_in}` : current.check && current.sounds_like ? `Sounds like ${current.sounds_like}` : "");
 	return (
 		<CheckLayout
-			back={`/voices/${id}`}
+			back={back}
 			title={person ? `Is this ${name}?` : "Voices"}
 			left={queue.length}
 			error={answer.error?.message ?? player.error ?? loadError?.message}
@@ -96,10 +99,10 @@ function Swipe({ id }: { id: number }) {
 							<p className="text-sm text-[var(--text-secondary)]">
 								{count(rest, "more clip")} already {rest === 1 ? "counts" : "count"} as {name}. Checking them is optional.
 							</p>
-							<Button size="lg" variant="outline" onClick={() => setParams({ sure: "" }, { replace: true })}>Check them too</Button>
+							<Button size="lg" variant="outline" onClick={() => setParams({ ...(recording && { recording }), sure: "" }, { replace: true })}>Check them too</Button>
 						</>
 					)}
-					<p><Button size="lg" variant="brand" asChild><Link to={`/voices/${id}`}>Done</Link></Button></p>
+					<p><Button size="lg" variant="brand" asChild><Link to={back}>Done</Link></Button></p>
 				</div>
 			)}
 		</CheckLayout>
