@@ -124,6 +124,9 @@ export function VoicesPage() {
 									</li>
 								))}
 							</ul>
+							<Button size="lg" variant="outline" className="mt-3" asChild>
+								<Link to="/voices/accuracy">Test how well voices are named</Link>
+							</Button>
 						</section>
 					)}
 				</div>

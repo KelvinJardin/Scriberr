@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
 	"scriberr/internal/api"
+	"scriberr/internal/archive"
 	"scriberr/internal/auth"
 	"scriberr/internal/config"
 	"scriberr/internal/database"
@@ -24,6 +26,7 @@ import (
 	"scriberr/internal/transcription/adapters"
 	"scriberr/internal/transcription/registry"
 	"scriberr/internal/voices"
+	"scriberr/internal/words"
 	"scriberr/pkg/logger"
 )
 
@@ -178,6 +181,22 @@ func main() {
 		logger.Info("Voice learning is off: HF_TOKEN is not set")
 	}
 
+	// Look for words that were heard wrong, and listen for the names and terms of the user
+	wordService := words.NewService(database.DB, adapters.NewSecondOpinion(cfg.WhisperXEnv, envOr("CHECK_MODEL", "medium.en")),
+		"/usr/share/dict/american-english", "/usr/share/dict/british-english")
+	unifiedProcessor.GetUnifiedService().SetTerms(wordService.Listen)
+	handler.SetWords(wordService)
+	background, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	go wordService.Run(background)
+
+	// Make the sound of old recordings small
+	if days, err := strconv.Atoi(envOr("ARCHIVE_AFTER_DAYS", "0")); err != nil || days < 0 {
+		logger.Error("ARCHIVE_AFTER_DAYS is not a number of days: old recordings stay as they are", "value", os.Getenv("ARCHIVE_AFTER_DAYS"))
+	} else if days > 0 {
+		go archive.New(database.DB, days).Run(background)
+	}
+
 	// Set up router
 	router := api.SetupRoutes(handler, authService)
 
@@ -227,6 +246,13 @@ func main() {
 	logger.Info("Server stopped")
 }
 
+func envOr(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
 // registerAdapters registers all transcription and diarization adapters with config-based paths
 func registerAdapters(cfg *config.Config) {
 	logger.Info("Registering adapters with environment path", "whisperx_env", cfg.WhisperXEnv)
@@ -243,8 +269,12 @@ func registerAdapters(cfg *config.Config) {
 	// Register transcription adapters
 	registry.RegisterTranscriptionAdapter("whisperx",
 		adapters.NewWhisperXAdapter(cfg.WhisperXEnv))
-	registry.RegisterTranscriptionAdapter("parakeet",
-		adapters.NewParakeetAdapter(nvidiaEnvPath))
+	if program, model, ok := adapters.FindSherpa(os.Getenv("SHERPA_DIR")); ok {
+		logger.Info("Parakeet runs in sherpa-onnx", "program", program, "model", model)
+		registry.RegisterTranscriptionAdapter("parakeet", adapters.NewSherpaAdapter(program, model))
+	} else {
+		registry.RegisterTranscriptionAdapter("parakeet", adapters.NewParakeetAdapter(nvidiaEnvPath))
+	}
 	registry.RegisterTranscriptionAdapter("canary",
 		adapters.NewCanaryAdapter(nvidiaEnvPath)) // Shares with Parakeet
 	registry.RegisterTranscriptionAdapter("voxtral",

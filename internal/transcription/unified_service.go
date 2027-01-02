@@ -52,6 +52,12 @@ type UnifiedTranscriptionService struct {
 	jobRepo               repository.JobRepository
 	webhookService        *webhook.Service
 	broadcaster           *sse.Broadcaster
+	terms                 func(context.Context) []string // names and terms to listen for; can be nil
+}
+
+// SetTerms says where the names and terms of the user come from.
+func (u *UnifiedTranscriptionService) SetTerms(terms func(context.Context) []string) {
+	u.terms = terms
 }
 
 // NewUnifiedTranscriptionService creates a new unified transcription service
@@ -298,7 +304,22 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 		// Convert parameters for this specific model
 		params := u.convertParametersForModel(job.Parameters, transcriptionModelID)
 
+		if transcriptionModelID == ModelParakeet && u.terms != nil {
+			params["terms"] = u.terms(ctx)
+		}
+
 		transcriptResult, err = transcriptionAdapter.Transcribe(ctx, preprocessedInput, params, procCtx)
+		if err != nil && transcriptionModelID == ModelParakeet && ctx.Err() == nil {
+			// A recording must always get a transcript: let Whisper do it.
+			logger.Error("Parakeet failed, using Whisper", "job_id", job.ID, "error", err)
+			transcriptionModelID = ModelWhisperX
+			if transcriptionAdapter, err = u.registry.GetTranscriptionAdapter(transcriptionModelID); err != nil {
+				return fmt.Errorf("failed to get transcription adapter: %w", err)
+			}
+			whisper := job.Parameters
+			whisper.ModelFamily, whisper.Model = FamilyWhisper, "small"
+			transcriptResult, err = transcriptionAdapter.Transcribe(ctx, preprocessedInput, u.convertParametersForModel(whisper, transcriptionModelID), procCtx)
+		}
 		if err != nil {
 			return fmt.Errorf("transcription failed: %w", err)
 		}
@@ -323,7 +344,9 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 			}
 
 			// Merge diarization results with transcription
-			if transcriptResult != nil && diarizationResult != nil {
+			if transcriptResult != nil && diarizationResult != nil && transcriptionModelID == ModelParakeet && len(transcriptResult.WordSegments) > 0 {
+				giveSentencesToSpeakers(transcriptResult, diarizationResult.Segments)
+			} else if transcriptResult != nil && diarizationResult != nil {
 				transcriptResult = u.mergeDiarizationWithTranscription(transcriptResult, diarizationResult)
 			}
 		}

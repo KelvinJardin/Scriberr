@@ -18,9 +18,9 @@ const (
 	minAutoSeconds = 10.0 // shorter voices give unstable voiceprints: only suggest
 	clearWinner    = 0.05 // similarity by which the best person must beat the next for auto naming
 
-	maxWeight     = 60.0 // seconds of one voice that count
-	loneMatch     = 0.66 // stands in for the other voices of a person who has only one
-	suspectGap    = 0.10 // similarity by which another person must beat the named one
+	maxWeight  = 60.0 // seconds of one voice that count
+	loneMatch  = 0.66 // stands in for the other voices of a person who has only one
+	suspectGap = 0.10 // similarity by which another person must beat the named one
 
 	// A clip of five seconds scores lower than a whole voice: 0.50-0.90 with its own
 	// person, below 0.45 with others.

@@ -53,6 +53,9 @@ export interface AudioFile {
     title?: string;
     status: "uploaded" | "pending" | "processing" | "completed" | "failed";
     created_at: string;
+    recorded_at?: string; // when it was made, if known
+    device?: string;
+    setting?: string;
     audio_path: string;
     diarization?: boolean;
     is_multi_track?: boolean;
@@ -80,6 +83,7 @@ export interface TranscriptSegment {
     end: number;
     text: string;
     speaker?: string;
+    name?: string; // the user gave this part to another person than the rest of the voice
 }
 
 export interface Transcript {

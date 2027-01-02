@@ -65,10 +65,12 @@ WORKDIR /app
 
 # System deps: curl for uv install, ca-certs, ffmpeg for yt-dlp, git for git+ installs, gosu for user switching
 # Build tools: gcc, g++, make for compiling Python C extensions (needed for NeMo dependencies like texterrors)
+# Word lists (wamerican, wbritish): to find words that were heard wrong
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   curl ca-certificates ffmpeg git gosu \
-  build-essential gcc g++ make python3-dev unzip\
+  build-essential gcc g++ make python3-dev unzip \
+  wamerican wbritish \
   && rm -rf /var/lib/apt/lists/*
 
 # Install uv (fast Python package manager) directly to system PATH

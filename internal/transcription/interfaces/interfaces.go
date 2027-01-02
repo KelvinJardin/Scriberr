@@ -61,6 +61,7 @@ type TranscriptSegment struct {
 	End      float64 `json:"end"`
 	Text     string  `json:"text"`
 	Speaker  *string `json:"speaker,omitempty"`
+	Name     string  `json:"name,omitempty"` // who says it, when that is not the person of the speaker label
 	Language *string `json:"language,omitempty"`
 }
 

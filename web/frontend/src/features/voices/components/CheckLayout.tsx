@@ -39,7 +39,7 @@ export function CheckLayout({ back, title, left, error, onUndo, children }: Chec
 
 interface ClipFaceProps {
 	clip: number;
-	quote: string;
+	quote: ReactNode;
 	title: string;
 	about: string;
 	player: ClipPlayer;
@@ -59,7 +59,7 @@ export function ClipFace({ clip, quote, title, about, player }: ClipFaceProps) {
 			>
 				{playing ? <Square className="size-7" /> : <Play className="size-7" />}
 			</Button>
-			<p className="line-clamp-4 text-lg text-[var(--text-primary)]">{quote ? `“${quote}”` : "No words"}</p>
+			<p className="line-clamp-4 text-lg text-[var(--text-primary)]">{quote ? <>“{quote}”</> : "No words"}</p>
 			<div className="w-full text-xs text-[var(--text-secondary)]">
 				<p className="truncate">{title}</p>
 				{about && <p className="font-medium text-[var(--text-primary)]">{about}</p>}

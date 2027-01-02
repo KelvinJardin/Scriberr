@@ -107,9 +107,12 @@ type state struct {
 }
 
 type recording struct {
-	ID        string
-	Title     string
-	CreatedAt time.Time
+	ID         string
+	Title      string
+	Device     string
+	Setting    string
+	RecordedAt *time.Time
+	CreatedAt  time.Time
 }
 
 func (s *Service) load(ctx context.Context) (*state, error) {
@@ -136,7 +139,7 @@ func (s *Service) load(ctx context.Context) (*state, error) {
 	}
 	var jobs []recording
 	if err := db.Model(&models.TranscriptionJob{}).
-		Select("id, COALESCE(NULLIF(title, ''), 'Untitled recording') AS title, created_at").Scan(&jobs).Error; err != nil {
+		Select("id, COALESCE(NULLIF(title, ''), 'Untitled recording') AS title, source_device AS device, source_setting AS setting, recorded_at, created_at").Scan(&jobs).Error; err != nil {
 		return nil, err
 	}
 	for _, job := range jobs {

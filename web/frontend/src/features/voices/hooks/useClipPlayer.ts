@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useVoiceClip } from "./useVoices";
+import { useClip, type ClipSource } from "./useVoices";
 
 /** Plays one clip at a time and stops when the page closes. */
-export function useClipPlayer() {
-	const getClip = useVoiceClip();
+export function useClipPlayer(source: ClipSource = "voices") {
+	const getClip = useClip(source);
 	// One element for all clips: a phone that lets it play once lets it play on.
 	const audio = useRef<HTMLAudioElement | null>(null);
 	const wanted = useRef<{ id: number } | null>(null);
@@ -53,14 +53,13 @@ export function useClipPlayer() {
 		else void play(id);
 	}, [play, stop]);
 
-	return { playing, error, play, toggle, stop };
+	return { playing, error, play, toggle, stop, getClip };
 }
 
 export type ClipPlayer = ReturnType<typeof useClipPlayer>;
 
 /** Plays a clip as soon as it is shown, and gets the next one ready. */
-export function useAutoplay({ play, stop }: ClipPlayer, clip: number | undefined, next: number | undefined) {
-	const getClip = useVoiceClip();
+export function useAutoplay({ play, stop, getClip }: ClipPlayer, clip: number | undefined, next: number | undefined) {
 	useEffect(() => {
 		if (clip === undefined) stop();
 		else void play(clip);

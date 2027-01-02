@@ -131,7 +131,8 @@ export function TranscriptSection({
         // Using any for segment here if strict typing is an issue, or typed via Transcript
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         transcript.segments.forEach((segment: any) => {
-            if (segment.speaker) speakers.add(segment.speaker);
+            // A part that the user gave to another person has that name already.
+            if (segment.speaker && segment.speaker !== segment.name) speakers.add(segment.speaker);
         });
         return Array.from(speakers).sort();
     };

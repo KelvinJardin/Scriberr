@@ -24,6 +24,9 @@ type TranscriptionJob struct {
 	MergeStatus           string         `json:"merge_status" gorm:"type:varchar(20);default:'none'"` // none, pending, processing, completed, failed
 	MergeError            *string        `json:"merge_error,omitempty" gorm:"type:text"`
 	IndividualTranscripts *string        `json:"individual_transcripts,omitempty" gorm:"type:text"` // JSON-serialized map[string]*string
+	Device                string         `json:"device" gorm:"column:source_device;type:varchar(20);not null;default:''"`   // one of Devices; the parameters have a device column too
+	Setting               string         `json:"setting" gorm:"column:source_setting;type:varchar(20);not null;default:''"` // one of Settings
+	RecordedAt            *time.Time     `json:"recorded_at,omitempty"`                               // when it was recorded, if known
 	CreatedAt             time.Time      `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt             time.Time      `json:"updated_at" gorm:"autoUpdateTime"`
 	DeletedAt             gorm.DeletedAt `json:"deleted_at,omitempty" gorm:"index" swaggertype:"string"`
@@ -138,6 +141,7 @@ func (tj *TranscriptionJob) BeforeCreate(tx *gorm.DB) error {
 	if tj.ID == "" {
 		tj.ID = uuid.New().String()
 	}
+	tj.SetOrigin("")
 	return nil
 }
 

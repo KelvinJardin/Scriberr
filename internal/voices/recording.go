@@ -2,9 +2,11 @@ package voices
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
+	"scriberr/internal/final"
 	"scriberr/internal/models"
 
 	"gorm.io/gorm"
@@ -43,16 +45,51 @@ type MovedClip struct {
 	Name    string  `json:"name"`
 }
 
+// CorrectedWord is a word that was heard wrong.
+type CorrectedWord struct {
+	Start      float64 `json:"start"`
+	Heard      string  `json:"heard"`
+	Answer     string  `json:"answer"`
+	Everywhere bool    `json:"everywhere"` // wrong in every place, not only here
+}
+
 // Recording is who speaks in one recording.
 type Recording struct {
-	JobID  string           `json:"job_id"`
-	Title  string           `json:"title"`
-	Date   time.Time        `json:"date"`
-	Read   bool             `json:"read"`     // false: its voices are still being read
-	Ask    int              `json:"to_check"` // voices that need the user
-	Me     string           `json:"me"`       // the name of the user, if known
-	Voices []RecordingVoice `json:"voices"`
-	Moved  []MovedClip      `json:"moved"`
+	JobID      string           `json:"job_id"`
+	Title      string           `json:"title"`
+	Date       time.Time        `json:"date"`        // when Scriberr got it
+	RecordedAt *time.Time       `json:"recorded_at"` // when it was made, if known
+	Device     string           `json:"device"`
+	Setting    string           `json:"setting"`
+	Read       bool             `json:"read"`       // false: its voices are still being read
+	WordsRead  bool             `json:"words_read"` // false: its words are still being looked at
+	Ask        int              `json:"to_check"`   // voices that need the user
+	Me         string           `json:"me"`         // the name of the user, if known
+	Voices     []RecordingVoice `json:"voices"`
+	Moved      []MovedClip      `json:"moved"`
+	Words      []CorrectedWord  `json:"words"`
+}
+
+// Moves returns the parts of a recording that the user gave to someone else.
+func (s *Service) Moves(ctx context.Context, jobID string) ([]final.Move, error) {
+	r, err := s.Recording(ctx, jobID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	moves := make([]final.Move, len(r.Moved))
+	for i, m := range r.Moved {
+		moves[i] = final.Move{Speaker: m.Speaker, Start: m.Start, End: m.End, Name: m.Name}
+		for _, v := range r.Voices {
+			if v.Certainty == Known && v.Name == m.Name {
+				moves[i].Label = v.Speaker
+				break
+			}
+		}
+	}
+	return moves, nil
 }
 
 // Recordings tells for every finished recording who speaks in it.
@@ -95,6 +132,22 @@ func (s *Service) recordings(ctx context.Context, st *state, only string) ([]Rec
 	if only != "" {
 		query, mapped = query.Where("id = ?", only), mapped.Where("transcription_job_id = ?", only)
 	}
+	words := s.db.WithContext(ctx).Where("status IN ?", []models.WordStatus{models.WordFixed, models.WordAuto}).Order("start")
+	if only != "" {
+		words = words.Where("transcription_job_id = ?", only)
+	}
+	var corrected []models.WordCheck
+	if err := words.Find(&corrected).Error; err != nil {
+		return nil, err
+	}
+	var looked []string
+	if err := s.db.WithContext(ctx).Raw(`
+		SELECT w.transcription_job_id FROM word_scans w WHERE w.done AND w.execution_id = COALESCE((
+			SELECT e.id FROM transcription_job_executions e
+			WHERE e.transcription_job_id = w.transcription_job_id AND e.status = ?
+			ORDER BY e.started_at DESC LIMIT 1), '')`, models.StatusCompleted).Scan(&looked).Error; err != nil {
+		return nil, err
+	}
 	var ids []string
 	if err := query.Pluck("id", &ids).Error; err != nil {
 		return nil, err
@@ -114,8 +167,9 @@ func (s *Service) recordings(ctx context.Context, st *state, only string) ([]Rec
 	for i, id := range ids {
 		job := st.jobs[id]
 		list[i] = Recording{
-			JobID: id, Title: job.Title, Date: job.CreatedAt, Read: !unread[id], Me: me,
-			Voices: []RecordingVoice{}, Moved: []MovedClip{},
+			JobID: id, Title: job.Title, Date: job.CreatedAt, RecordedAt: job.RecordedAt,
+			Device: job.Device, Setting: job.Setting, Read: !unread[id], Me: me,
+			Voices: []RecordingVoice{}, Moved: []MovedClip{}, Words: []CorrectedWord{},
 		}
 		at[id] = &list[i]
 	}
@@ -143,6 +197,16 @@ func (s *Service) recordings(ctx context.Context, st *state, only string) ([]Rec
 			r.Voices = append(r.Voices, RecordingVoice{
 				Speaker: m.OriginalSpeaker, Name: m.CustomName, Certainty: Known, Confirmed: true, Clips: []uint{},
 			})
+		}
+	}
+	for _, id := range looked {
+		if r := at[id]; r != nil {
+			r.WordsRead = true
+		}
+	}
+	for _, c := range corrected {
+		if r := at[c.TranscriptionJobID]; r != nil {
+			r.Words = append(r.Words, CorrectedWord{Start: c.Start, Heard: c.Heard, Answer: c.Answer, Everywhere: c.Unknown})
 		}
 	}
 	for i := range list {

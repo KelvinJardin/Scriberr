@@ -80,8 +80,25 @@ func Initialize(dbPath string) error {
 		&models.VoiceSample{},
 		&models.VoiceClip{},
 		&models.VoiceScan{},
+		&models.Term{},
+		&models.WordCheck{},
+		&models.WordScan{},
 	); err != nil {
 		return fmt.Errorf("failed to auto migrate: %v", err)
+	}
+
+	// Recordings from before the device was stored: their titles say where they come from.
+	var old []models.TranscriptionJob
+	if err := DB.Select("id, title, audio_path").Where("source_device = ''").Find(&old).Error; err != nil {
+		return fmt.Errorf("failed to read old recordings: %v", err)
+	}
+	for _, job := range old {
+		job.SetOrigin("")
+		if err := DB.Model(&models.TranscriptionJob{}).Where("id = ?", job.ID).UpdateColumns(map[string]any{
+			"source_device": job.Device, "source_setting": job.Setting, "recorded_at": job.RecordedAt,
+		}).Error; err != nil {
+			return fmt.Errorf("failed to store the device of old recordings: %v", err)
+		}
 	}
 
 	// The first version of voice learning kept one clip in the voice itself.

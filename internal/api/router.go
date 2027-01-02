@@ -140,6 +140,7 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 			transcription.GET("/:id/merge-status", handler.GetMergeStatus)
 			transcription.GET("/:id/track-progress", handler.GetTrackProgress)
 			transcription.PUT("/:id/title", handler.UpdateTranscriptionTitle)
+			transcription.PUT("/:id/origin", handler.UpdateOrigin)
 			transcription.GET("/:id/summary", handler.GetSummaryForTranscription)
 			transcription.GET("/:id", handler.GetTranscriptionJob)
 			transcription.DELETE("/:id", handler.DeleteTranscriptionJob)
@@ -169,6 +170,7 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 				voices.POST("/name", handler.NameVoice)
 				voices.POST("/reject", handler.RejectVoice)
 				voices.POST("/undo", handler.UndoVoice)
+				voices.GET("/accuracy", handler.GetAccuracy)
 				voices.GET("/checks", handler.GetVoiceChecks)
 				voices.GET("/recordings", handler.GetVoiceRecordings)
 				voices.GET("/recordings/:id", handler.GetVoiceRecording)
@@ -178,6 +180,21 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 				voices.GET("/people/:id", handler.GetPerson)
 				voices.PUT("/people/:id", handler.RenamePerson)
 				voices.DELETE("/people/:id", handler.ForgetPerson)
+			}
+		}
+
+		// Names and terms (require authentication)
+		if handler.words != nil {
+			words := v1.Group("/words")
+			words.Use(middleware.AuthMiddleware(authService))
+			{
+				words.GET("", handler.GetWords)
+				words.POST("", handler.AddTerm)
+				words.DELETE("/terms/:id", handler.RemoveTerm)
+				words.GET("/checks", handler.GetWordChecks)
+				words.PUT("/checks/:id", handler.AnswerWord)
+				words.POST("/checks/:id/undo", handler.UndoWord)
+				words.GET("/clip/:id", middleware.NoCompressionMiddleware(), handler.GetWordClip)
 			}
 		}
 

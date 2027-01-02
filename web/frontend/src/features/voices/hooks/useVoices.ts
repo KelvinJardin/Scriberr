@@ -164,6 +164,51 @@ export function useRecordingVoices(jobId: string) {
     });
 }
 
+export interface Score {
+    name: string;
+    right: number;
+    unsure: number;
+    wrong: number;
+    untested: number; // not heard enough in other recordings
+}
+
+/** A voice that did not get its own name in the test. */
+export interface TestVoice {
+    kind: "wrong" | "stranger" | "unsure";
+    job_id: string;
+    title: string;
+    date: string;
+    name: string;
+    like: string;
+    match: number;
+    seconds: number;
+    clips: number[];
+}
+
+export interface Accuracy {
+    total: Score;
+    lowest_own: number;
+    highest_other: number;
+    strangers: number;
+    strangers_named: number;
+    people: Score[];
+    devices: Score[];
+    problems: TestVoice[];
+}
+
+/** Names every confirmed voice again, without what its own recording taught. */
+export function useAccuracy() {
+    const { getAuthHeaders } = useAuth();
+    return useQuery({
+        queryKey: [...queryKey, "accuracy"],
+        queryFn: async (): Promise<Accuracy> => {
+            const response = await fetch("/api/v1/voices/accuracy", { headers: getAuthHeaders() });
+            if (!response.ok) throw new Error("Failed to test the voices");
+            return response.json();
+        },
+    });
+}
+
 /** All clips of one person. The data is null when the person does not exist. */
 export function usePerson(id: number) {
     const { getAuthHeaders } = useAuth();
@@ -225,6 +270,7 @@ export function useClipAnswer(person: number) {
             if (queryClient.isMutating({ mutationKey: ["clip-answer"] }) === 1) {
                 queryClient.invalidateQueries({ queryKey });
                 queryClient.invalidateQueries({ queryKey: ["speakerMappings"] });
+                queryClient.invalidateQueries({ queryKey: ["transcript"] });
             }
         },
         mutationKey: ["clip-answer"],
@@ -259,18 +305,23 @@ export function useVoiceChange() {
             queryClient.invalidateQueries({ queryKey: [...queryKey, "person"] });
             queryClient.invalidateQueries({ queryKey: [...queryKey, "checks"] });
             queryClient.invalidateQueries({ queryKey: [...queryKey, "recording"] });
+            queryClient.invalidateQueries({ queryKey: [...queryKey, "accuracy"] });
             queryClient.invalidateQueries({ queryKey: ["speakerMappings"] });
+            queryClient.invalidateQueries({ queryKey: ["transcript"] });
+            queryClient.invalidateQueries({ queryKey: ["words"] }); // names are words too
         },
         onError: () => queryClient.invalidateQueries({ queryKey }),
     });
 }
 
+export type ClipSource = "voices" | "words";
+
 /** Returns a function that fetches a clip as a playable URL. */
-export function useVoiceClip() {
+export function useClip(source: ClipSource) {
     const { getAuthHeaders } = useAuth();
     return useCallback(async (id: number) => {
-        const response = await fetch(`/api/v1/voices/clip/${id}`, { headers: getAuthHeaders() });
+        const response = await fetch(`/api/v1/${source}/clip/${id}`, { headers: getAuthHeaders() });
         if (!response.ok) throw new Error("The audio of this recording cannot be played");
         return URL.createObjectURL(await response.blob());
-    }, [getAuthHeaders]);
+    }, [getAuthHeaders, source]);
 }

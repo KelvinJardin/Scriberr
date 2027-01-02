@@ -59,6 +59,11 @@ func (m *MockJobRepository) ListByUser(ctx context.Context, userID uint, offset,
 	return args.Get(0).([]models.TranscriptionJob), args.Get(1).(int64), args.Error(2)
 }
 
+func (m *MockJobRepository) UpdateOrigin(ctx context.Context, jobID, device, setting string) error {
+	args := m.Called(ctx, jobID, device, setting)
+	return args.Error(0)
+}
+
 func (m *MockJobRepository) UpdateTranscript(ctx context.Context, jobID string, transcript string) error {
 	args := m.Called(ctx, jobID, transcript)
 	return args.Error(0)

@@ -25,6 +25,7 @@ import (
 	"scriberr/internal/sse"
 	"scriberr/internal/transcription"
 	"scriberr/internal/voices"
+	"scriberr/internal/words"
 	"scriberr/pkg/logger"
 
 	"github.com/gin-gonic/gin"
@@ -54,6 +55,7 @@ type Handler struct {
 	multiTrackProcessor *processing.MultiTrackProcessor
 	broadcaster         *sse.Broadcaster
 	voices              *voices.Service // nil when voice learning is off
+	words               *words.Service  // nil when there is no dictionary
 }
 
 // NewHandler creates a new handler
@@ -254,6 +256,9 @@ func transformAPIKeyForList(apiKey models.APIKey) APIKeyListResponse {
 // @Produce json
 // @Param audio formData file true "Audio file"
 // @Param title formData string false "Job title"
+// @Param device formData string false "Where it was recorded: glasses, phone, work-pc or unknown"
+// @Param setting formData string false "What it is: teams-call, phone-call, in-person or unknown"
+// @Param recorded_at formData string false "When it was recorded (RFC 3339)"
 // @Success 200 {object} models.TranscriptionJob
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
@@ -268,6 +273,10 @@ func (h *Handler) UploadAudio(c *gin.Context) {
 	header, err := c.FormFile(paramAudio)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Audio file is required"})
+		return
+	}
+	device, setting, recordedAt, ok := uploadOrigin(c)
+	if !ok {
 		return
 	}
 
@@ -319,6 +328,9 @@ func (h *Handler) UploadAudio(c *gin.Context) {
 	if title := c.PostForm(paramTitle); title != "" {
 		job.Title = &title
 	}
+	job.Device, job.Setting = device, setting
+	job.RecordedAt = recordedAt
+	job.SetOrigin(header.Filename)
 
 	// Save to database using Repository
 	if err := h.jobRepo.Create(c.Request.Context(), &job); err != nil {
@@ -880,8 +892,9 @@ func (h *Handler) GetTranscript(c *gin.Context) {
 		return
 	}
 
-	var transcript interface{}
-	if err := json.Unmarshal([]byte(*job.Transcript), &transcript); err != nil {
+	transcript, err := h.finalTranscript(c.Request.Context(), job)
+	if err != nil {
+		logger.Error("Failed to prepare transcript", "job_id", jobID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse transcript"})
 		return
 	}
@@ -1119,7 +1132,7 @@ func (h *Handler) getValidatedTranscriptionParams(c *gin.Context, job *models.Tr
 		// No language restriction needed - models support auto-detection
 
 		// NVIDIA models support diarization via Pyannote integration or NVIDIA Sortformer
-		if requestParams.Diarize && requestParams.DiarizeModel == "pyannote" && (requestParams.HfToken == nil || *requestParams.HfToken == "") {
+		if requestParams.Diarize && requestParams.DiarizeModel == "pyannote" && (requestParams.HfToken == nil || *requestParams.HfToken == "") && os.Getenv("HF_TOKEN") == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Hugging Face token (hf_token) is required for Pyannote diarization"})
 			return nil, fmt.Errorf("hf_token required")
 		}
@@ -1310,6 +1323,13 @@ func (h *Handler) DeleteTranscriptionJob(c *gin.Context) {
 	if h.voices != nil {
 		if err := h.voices.JobDeleted(ctx, jobID); err != nil {
 			fmt.Printf("Failed to delete voices for job %s: %v\n", jobID, err)
+		}
+	}
+
+	// Delete the questions about words in this recording
+	if h.words != nil {
+		if err := h.words.JobDeleted(ctx, jobID); err != nil {
+			fmt.Printf("Failed to delete word checks for job %s: %v\n", jobID, err)
 		}
 	}
 

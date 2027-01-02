@@ -367,17 +367,40 @@ func (h *Handler) GetVoiceClip(c *gin.Context) {
 		h.voiceResult(c, err)
 		return
 	}
+	playPart(c, path, start, end)
+}
+
+// GetAccuracy tests how well Scriberr knows the voices
+// @Summary Test the voices
+// @Description Names every confirmed voice again without what its own recording taught, and compares. Changes nothing.
+// @Tags voices
+// @Produce json
+// @Success 200 {object} voices.Accuracy
+// @Security BearerAuth
+// @Security ApiKeyAuth
+// @Router /api/v1/voices/accuracy [get]
+func (h *Handler) GetAccuracy(c *gin.Context) {
+	accuracy, err := h.voices.Accuracy(c.Request.Context())
+	if err != nil {
+		h.voiceResult(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, accuracy)
+}
+
+// playPart sends a part of a recording as MP3.
+func playPart(c *gin.Context, path string, start, end float64) {
 	clip, err := exec.CommandContext(c.Request.Context(), "ffmpeg", "-nostdin", "-v", "error",
 		"-ss", fmt.Sprintf("%.2f", start), "-t", fmt.Sprintf("%.2f", end-start), "-i", path,
 		"-vn", "-ac", "1", "-b:a", "64k", "-f", "mp3", "-").Output()
 	if err != nil {
-		logger.Error("Failed to cut voice clip", "clip_id", id, "error", err)
+		logger.Error("Failed to cut clip", "path", path, "error", err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "The audio of this recording cannot be played"})
 		return
 	}
 	c.Header("Content-Type", "audio/mpeg")
 	c.Header("Cache-Control", "private, max-age=3600")
-	http.ServeContent(c.Writer, c.Request, "voice.mp3", time.Time{}, bytes.NewReader(clip))
+	http.ServeContent(c.Writer, c.Request, "clip.mp3", time.Time{}, bytes.NewReader(clip))
 }
 
 func bindVoiceRequest(c *gin.Context, req any) bool {

@@ -21,6 +21,8 @@ import { TranscriptSection } from "./audio-detail/TranscriptSection";
 import { ExecutionInfoDialog } from "./audio-detail/ExecutionInfoDialog";
 import { LogsDialog } from "./audio-detail/LogsDialog";
 import { SummaryDialog } from "./audio-detail/SummaryDialog";
+import { RecordingOrigin } from "@/features/transcription/components/audio-detail/RecordingOrigin";
+import { WordChecksLink } from "@/features/words/components/WordChecksLink";
 import { RecordingVoices } from "@/features/voices/components/RecordingVoices";
 import { ChatSidePanel } from "./ChatSidePanel";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -175,7 +177,7 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     }
 
     // Helper to format date "Premium" style
-    const formattedDate = new Date(audioFile.created_at).toLocaleDateString("en-US", {
+    const formattedDate = new Date(audioFile.recorded_at ?? audioFile.created_at).toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
         year: "numeric"
@@ -225,7 +227,7 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                             )}
 
                                             {/* Badges */}
-                                            <div className="flex items-center gap-3 text-xs font-medium uppercase tracking-wider text-[var(--text-tertiary)]">
+                                            <div className="flex flex-wrap items-center gap-3 text-xs font-medium uppercase tracking-wider text-[var(--text-tertiary)]">
                                                 <span>{formattedDate}</span>
                                                 <span className="w-1 h-1 rounded-full bg-[var(--text-tertiary)] opacity-50"></span>
 
@@ -272,6 +274,7 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                                         </Tooltip>
                                                     )}
                                                 </div>
+                                                <RecordingOrigin file={audioFile} />
                                             </div>
                                         </div>
 
@@ -373,6 +376,7 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                 </div>
 
                                 <RecordingVoices jobId={audioId} />
+                                <WordChecksLink jobId={audioId} />
 
                                 {/* Transcript */}
                                 <TranscriptSectionWrapper
